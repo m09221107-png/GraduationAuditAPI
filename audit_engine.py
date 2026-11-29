@@ -887,12 +887,12 @@ def run_font_color_checks(document, rules):
     return results
 
 
-def run_page_numbering_checks(document, rules, file_path):
-    """التحقق من وجود حقول ترقيم الصفحات."""
 
-    import pythoncom
-    import win32com.client
-    from pathlib import Path
+def run_page_numbering_checks(document, rules, file_path):
+    """التحقق من وجود حقول ترقيم الصفحات دون الاعتماد على Microsoft Word."""
+
+    import re
+    from docx.oxml.ns import qn
 
     results = []
 
@@ -904,9 +904,6 @@ def run_page_numbering_checks(document, rules, file_path):
     if not numbering_rules:
         return results
 
-    word = None
-    doc = None
-    com_initialized = False
     numbering_found = False
 
     note = (
@@ -918,36 +915,43 @@ def run_page_numbering_checks(document, rules, file_path):
     )
 
     try:
-        pythoncom.CoInitialize()
-        com_initialized = True
+        for section in document.sections:
 
-        word = win32com.client.DispatchEx("Word.Application")
-        word.Visible = False
-        word.DisplayAlerts = 0
+            footer_types = (
+                "footer",
+                "first_page_footer",
+                "even_page_footer"
+            )
 
-        doc = word.Documents.Open(
-            str(Path(file_path).resolve()),
-            ReadOnly=True,
-            AddToRecentFiles=False
-        )
+            for footer_type in footer_types:
 
-        doc.Repaginate()
+                footer = getattr(section, footer_type)
+                footer_element = footer._element
 
-        for section in doc.Sections:
-            for footer_index in (1, 2, 3):
-                footer = section.Footers(footer_index)
+                # فحص حقول الترقيم البسيطة
+                for field in footer_element.xpath(".//w:fldSimple"):
 
-                if not footer.Exists:
-                    continue
+                    instruction = field.get(qn("w:instr"), "")
 
-                for field in footer.Range.Fields:
-                    field_code = str(field.Code.Text).strip().upper()
-
-                    if field_code.startswith("PAGE"):
+                    if re.search(r"\bPAGE\b", instruction, re.IGNORECASE):
                         numbering_found = True
                         break
 
                 if numbering_found:
+                    break
+
+                # فحص حقول الترقيم المركبة
+                instruction_texts = footer_element.xpath(
+                    ".//w:instrText"
+                )
+
+                instruction = " ".join(
+                    node.text or ""
+                    for node in instruction_texts
+                )
+
+                if re.search(r"\bPAGE\b", instruction, re.IGNORECASE):
+                    numbering_found = True
                     break
 
             if numbering_found:
@@ -957,6 +961,7 @@ def run_page_numbering_checks(document, rules, file_path):
             return results
 
         for rule in numbering_rules:
+
             rule_id = rule.get("ruleId") or rule.get("id")
 
             results.append({
@@ -972,8 +977,12 @@ def run_page_numbering_checks(document, rules, file_path):
 
         return results
 
-    except Exception:
+    except Exception as error:
+
+        print(f"Page numbering check failed: {error}")
+
         for rule in numbering_rules:
+
             rule_id = rule.get("ruleId") or rule.get("id")
 
             results.append({
@@ -983,25 +992,9 @@ def run_page_numbering_checks(document, rules, file_path):
                 "ruleName": rule.get("name", "ترقيم الصفحات"),
                 "severity": "warning",
                 "message": (
-                    "تعذر التحقق من ترقيم الصفحات باستخدام Microsoft Word. "
+                    "تعذر التحقق من ترقيم الصفحات. "
                     "يرجى التحقق من الملف يدويًا."
                 )
             })
 
         return results
-
-    finally:
-        if doc is not None:
-            try:
-                doc.Close(False)
-            except Exception:
-                pass
-
-        if word is not None:
-            try:
-                word.Quit()
-            except Exception:
-                pass
-
-        if com_initialized:
-            pythoncom.CoUninitialize()
