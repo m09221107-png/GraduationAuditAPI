@@ -63,6 +63,19 @@ def initialize_firebase():
     )
 db = initialize_firebase()
 app = FastAPI(title="Graduation Audit API", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+        "http://127.0.0.1:5501",
+        "http://localhost:5501",
+        "https://m09221107-png.github.io",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
 
 
