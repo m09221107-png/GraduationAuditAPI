@@ -1,0 +1,434 @@
+"""خدمة التدقيق المحلية للموقع الثابت - دون Flask."""
+import os
+import tempfile
+from pathlib import Path
+from datetime import datetime, timezone
+
+import firebase_admin
+from firebase_admin import credentials, firestore, auth as firebase_auth
+from fastapi import FastAPI, UploadFile, File, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
+import smtplib
+from email.message import EmailMessage
+from pydantic import BaseModel
+from chatbot_service import get_chatbot_response
+
+from audit_engine import (
+    load_docx,
+    get_paragraph_count,
+    get_active_rules,
+    run_font_size_checks,
+    run_font_name_checks,
+    run_line_spacing_checks,
+    run_page_margin_checks,
+    run_paper_size_checks,
+    run_font_color_checks,
+    run_page_numbering_checks,
+)
+from project_structure import check_project_structure
+from ai_content_checker import analyze_content
+
+class ChatbotRequest(BaseModel):
+    message: str
+MAX_FILE_SIZE = 20 * 1024 * 1024
+
+
+def initialize_firebase():
+    if firebase_admin._apps:
+        return firestore.client()
+
+    credentials_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if not credentials_path:
+        raise RuntimeError(
+            "لم يتم تعيين GOOGLE_APPLICATION_CREDENTIALS لمسار ملف اعتماد Firebase."
+        )
+    if not os.path.isfile(credentials_path):
+        raise RuntimeError("ملف اعتماد Firebase غير موجود في المسار المحدد.")
+
+    credential = credentials.Certificate(credentials_path)
+    firebase_admin.initialize_app(credential)
+    return firestore.client()
+
+
+db = initialize_firebase()
+app = FastAPI(title="Graduation Audit API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+        "http://127.0.0.1:5501",
+        "http://localhost:5501",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+GMAIL_ADDRESS = "graduationaudit@gmail.com"
+
+
+def send_audit_email(recipient, filename, audit_id):
+    password = os.environ.get("GMAIL_APP_PASSWORD")
+
+    if not password:
+        print("لم يتم تعيين كلمة مرور Gmail.", flush=True)
+        return False
+
+    message = EmailMessage()
+    message["Subject"] = "اكتمل تدقيق مشروع التخرج"
+    message["From"] = GMAIL_ADDRESS
+    message["To"] = recipient
+
+    message.set_content(f"""
+مرحبًا،
+
+اكتمل تدقيق ملف مشروع التخرج الخاص بك بنجاح.
+
+اسم الملف: {filename}
+
+يمكنك الدخول إلى منصة مدقق مشاريع التخرج للاطلاع على نتائج التدقيق والملاحظات.
+
+مع تحيات،
+فريق مدقق مشاريع التخرج
+كلية تقنية المعلومات - جامعة مصراتة
+""")
+
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
+            server.starttls()
+            server.login(GMAIL_ADDRESS, password)
+            server.send_message(message)
+
+        print(f"تم إرسال رسالة التدقيق إلى: {recipient}", flush=True)
+        return True
+
+    except Exception as exc:
+        print("تعذر إرسال البريد الإلكتروني:", repr(exc), flush=True)
+        return False
+def verify_student(authorization: str | None):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="يجب تسجيل الدخول أولًا.")
+
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        decoded = firebase_auth.verify_id_token(token)
+    except Exception:
+        raise HTTPException(status_code=401, detail="انتهت جلسة الدخول أو أن رمز الدخول غير صالح.")
+
+    uid = decoded.get("uid")
+    if not uid:
+        raise HTTPException(status_code=401, detail="تعذر تحديد حساب المستخدم.")
+
+    profile_snapshot = db.collection("users").document(uid).get()
+    if not profile_snapshot.exists:
+        raise HTTPException(status_code=403, detail="ملف المستخدم غير موجود.")
+
+    profile = profile_snapshot.to_dict() or {}
+    if profile.get("active") is not True:
+        raise HTTPException(status_code=403, detail="الحساب غير نشط.")
+    if profile.get("role") != "student":
+        raise HTTPException(status_code=403, detail="خدمة التدقيق متاحة لحسابات الطلاب فقط.")
+
+    return uid, profile
+
+
+def calculate_compliance_percentage(rules, results):
+    supported_checks = {
+        "font_size", "font_name", "line_spacing", "margins",
+        "paper_size", "font_color", "page_numbering"
+    }
+    eligible_rules = {}
+    for rule in rules:
+        rule_id = rule.get("ruleId") or rule.get("id")
+        if rule_id and rule.get("checkType") in supported_checks:
+            eligible_rules[rule_id] = rule
+
+    failed_rules = set()
+    uncheckable_rules = set()
+    for result in results:
+        rule_id = result.get("ruleId")
+        if rule_id not in eligible_rules:
+            continue
+        if result.get("status") in ("warning", "review"):
+            failed_rules.add(rule_id)
+        elif result.get("status") == "error":
+            uncheckable_rules.add(rule_id)
+
+    uncheckable_rules -= failed_rules
+    total = len(eligible_rules)
+    uncheckable = len(uncheckable_rules)
+    checked_total = total - uncheckable
+    not_matched = len(failed_rules)
+    matched = checked_total - not_matched
+    percentage = round((matched / checked_total) * 100) if checked_total else None
+
+    matched_rules, not_matched_rules, uncheckable_list = [], [], []
+    for rule_id, rule in eligible_rules.items():
+        info = {
+            "ruleId": rule_id,
+            "name": rule.get("name", "معيار بدون اسم"),
+            "checkType": rule.get("checkType"),
+            "expectedValue": rule.get("expectedValue"),
+        }
+        if rule_id in failed_rules:
+            not_matched_rules.append(info)
+        elif rule_id in uncheckable_rules:
+            uncheckable_list.append(info)
+        else:
+            matched_rules.append(info)
+
+    return {
+        "percentage": percentage,
+        "matched": matched,
+        "not_matched": not_matched,
+        "uncheckable": uncheckable,
+        "total": total,
+        "checked_total": checked_total,
+        "matched_rules": matched_rules,
+        "not_matched_rules": not_matched_rules,
+        "uncheckable_rules": uncheckable_list,
+    }
+
+
+def get_word_page_numbers(file_path, paragraph_texts):
+    """يحاول قراءة أرقام الصفحات عبر Microsoft Word؛ لا يوقف التدقيق عند تعذره."""
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return {}
+
+    page_numbers = {}
+    word = doc = None
+    initialized = False
+
+    def normalize(value):
+        return " ".join(
+            str(value).replace("\r", " ").replace("\x07", " ")
+            .replace("\xa0", " ").split()
+        )
+
+    try:
+        pythoncom.CoInitialize()
+        initialized = True
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        doc = word.Documents.Open(
+            str(Path(file_path).resolve()), ReadOnly=True, AddToRecentFiles=False
+        )
+        doc.Repaginate()
+        word_paragraphs = doc.Paragraphs
+        indexed = []
+        for i in range(1, word_paragraphs.Count + 1):
+            paragraph = word_paragraphs(i)
+            text = normalize(paragraph.Range.Text)
+            if text:
+                indexed.append((text, int(paragraph.Range.Information(3))))
+        for index, text in enumerate(paragraph_texts, start=1):
+            normalized = normalize(text)
+            if normalized:
+                match = next((page for word_text, page in indexed if word_text == normalized), None)
+                if match is not None:
+                    page_numbers[index] = match
+    except Exception:
+        return {}
+    finally:
+        if doc is not None:
+            try: doc.Close(False)
+            except Exception: pass
+        if word is not None:
+            try: word.Quit()
+            except Exception: pass
+        if initialized:
+            try: pythoncom.CoUninitialize()
+            except Exception: pass
+    return page_numbers
+
+
+
+def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
+    document = load_docx(file_path)
+    paragraph_count = get_paragraph_count(document)
+    paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
+
+    page_numbers = get_word_page_numbers(file_path, paragraph_texts)
+    rules = get_active_rules(db, "final_report")
+    results = []
+
+    if page_numbers:
+        total_pages = max(page_numbers.values())
+        if total_pages < 50 or total_pages > 100:
+            results.append({
+                "type": "عدد صفحات المشروع",
+                "check": "page_count",
+                "checkType": "page_count",
+                "status": "review",
+                "message": (
+                    f"عدد صفحات المشروع {total_pages} صفحة؛ يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
+                ),
+                "actualValue": total_pages,
+            })
+
+    results.extend(check_project_structure(document))
+
+    checks = [
+        run_font_size_checks(document, rules),
+        run_font_name_checks(document, rules),
+        run_line_spacing_checks(document, rules),
+        run_page_margin_checks(document, rules),
+        run_paper_size_checks(document, rules),
+        run_font_color_checks(document, rules),
+        run_page_numbering_checks(document, rules, file_path),
+    ]
+
+    for check_results in checks:
+        results.extend(check_results)
+
+    for result in results:
+        paragraph_index = result.get("paragraph")
+        if paragraph_index is not None:
+            result["filePage"] = page_numbers.get(int(paragraph_index))
+
+    compliance = calculate_compliance_percentage(rules, results)
+    results = [item for item in results if not item.get("_complianceOnly")]
+
+    content_analysis = None
+    content_analysis_error = None
+
+    try:
+        content_analysis = analyze_content(paragraph_texts)
+    except Exception as exc:
+        content_analysis_error = str(exc)
+
+    audit_ref = db.collection("audits").document()
+    created_at = datetime.now(timezone.utc)
+
+    audit_data = {
+        "auditId": audit_ref.id,
+        "uid": uid,
+        "filename": filename,
+        "documentType": "final_report",
+        "paragraphCount": paragraph_count,
+        "results": results,
+        "compliance": compliance,
+        "issueCount": len(results),
+        "contentAnalysis": content_analysis,
+        "contentAnalysisError": content_analysis_error,
+        "status": "completed",
+        "createdAt": created_at,
+    }
+
+    audit_ref.set(audit_data)
+
+    # إنشاء إشعار داخل الموقع
+    notification_ref = db.collection("notifications").document()
+    notification_ref.set({
+        "uid": uid,
+        "userId": uid,
+        "title": "اكتمل تدقيق ملفك",
+        "message": f"اكتمل تدقيق الملف {filename}، ويمكنك الآن الاطلاع على النتائج.",
+        "type": "audit",
+        "isRead": False,
+        "auditId": audit_ref.id,
+        "createdAt": created_at,
+    })
+
+    # إرسال رسالة إلى البريد الإلكتروني للطالب
+    student_email = profile.get("email")
+
+    if student_email:
+        email_sent = send_audit_email(
+            student_email,
+            filename,
+            audit_ref.id
+        )
+        print("حالة إرسال البريد:", email_sent, flush=True)
+    else:
+        print("لم يتم العثور على بريد الطالب في Firebase.", flush=True)
+
+    return {
+        "success": True,
+        "auditId": audit_ref.id,
+        "filename": filename,
+        "paragraphCount": paragraph_count,
+        "issueCount": len(results),
+        "compliance": compliance,
+        "contentAnalysisError": content_analysis_error,
+    }
+
+
+
+@app.get("/api/health")
+def health():
+    return {"success": True, "service": "graduation-audit-api"}
+
+
+@app.post("/api/audits")
+def create_audit(
+    project_file: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
+):
+    uid, _profile = verify_student(authorization)
+    filename = (project_file.filename or "").strip()
+    if not filename.lower().endswith(".docx"):
+        raise HTTPException(status_code=400, detail="يسمح برفع ملفات Word بصيغة DOCX فقط.")
+
+    suffix = Path(filename).suffix.lower()
+    temp_path = None
+    try:
+        content = project_file.file.read(MAX_FILE_SIZE + 1)
+        if not content:
+            raise HTTPException(status_code=400, detail="الملف فارغ.")
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail="حجم الملف يتجاوز 20 ميجابايت.")
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp:
+            temp.write(content)
+            temp_path = temp.name
+
+        try:
+            result = perform_audit(temp_path, Path(filename).name, uid, _profile)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print("Audit failed:", repr(exc), flush=True)
+            raise HTTPException(
+                status_code=500,
+                detail="تعذر تنفيذ التدقيق. راجعي رسائل خدمة التدقيق في Terminal.",
+            )
+        return result
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try: os.remove(temp_path)
+            except OSError: pass
+        try: project_file.file.close()
+        except Exception: pass
+@app.post("/api/chatbot")
+def chatbot_reply(
+    request: ChatbotRequest,
+    authorization: str | None = Header(default=None),
+):
+    verify_student(authorization)
+
+    message = request.message.strip()
+
+    if not message:
+        raise HTTPException(status_code=400, detail="يرجى كتابة السؤال أولًا.")
+
+    if len(message) > 1000:
+        raise HTTPException(status_code=400, detail="السؤال طويل جدًا. يرجى اختصاره.")
+
+    try:
+        reply = get_chatbot_response(message)
+        return {"success": True, "reply": reply}
+
+    except Exception as exc:
+        print("Chatbot error:", repr(exc), flush=True)
+        raise HTTPException(
+            status_code=500,
+            detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى."
+        )
