@@ -1,14 +1,19 @@
+﻿# Environment variables and secrets
 .env
 .env.*
 !.env.example
 
+# Firebase credentials
 FirebaseSecrets/
 *firebase-adminsdk*.json
 serviceAccountKey.json
 
-__pycache__/
+# Private keys
+*.pem
+*.key
+
+# Python files
 *.pyc
+__pycache__/
 .venv/
 venv/
-
-*firebase-adminsdk*.json
