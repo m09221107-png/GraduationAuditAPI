@@ -61,6 +61,8 @@ def initialize_firebase():
     raise RuntimeError(
         "لم يتم العثور على بيانات اعتماد Firebase."
     )
+db = initialize_firebase()
+app = FastAPI(title="Graduation Audit API", version="1.0.0")
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
 
 
