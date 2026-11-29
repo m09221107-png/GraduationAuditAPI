@@ -1,5 +1,6 @@
 """خدمة التدقيق المحلية للموقع الثابت - دون Flask."""
 import os
+import json
 import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
@@ -33,40 +34,33 @@ class ChatbotRequest(BaseModel):
     message: str
 MAX_FILE_SIZE = 20 * 1024 * 1024
 
-
 def initialize_firebase():
     if firebase_admin._apps:
         return firestore.client()
 
+    service_account_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
+
+    if service_account_json:
+        try:
+            service_account_info = json.loads(service_account_json)
+            credential = credentials.Certificate(service_account_info)
+            firebase_admin.initialize_app(credential)
+            return firestore.client()
+        except Exception as e:
+            raise RuntimeError(
+                f"فشل إعداد Firebase من متغير البيئة: {e}"
+            )
+
     credentials_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-    if not credentials_path:
-        raise RuntimeError(
-            "لم يتم تعيين GOOGLE_APPLICATION_CREDENTIALS لمسار ملف اعتماد Firebase."
-        )
-    if not os.path.isfile(credentials_path):
-        raise RuntimeError("ملف اعتماد Firebase غير موجود في المسار المحدد.")
 
-    credential = credentials.Certificate(credentials_path)
-    firebase_admin.initialize_app(credential)
-    return firestore.client()
+    if credentials_path and os.path.isfile(credentials_path):
+        credential = credentials.Certificate(credentials_path)
+        firebase_admin.initialize_app(credential)
+        return firestore.client()
 
-
-db = initialize_firebase()
-app = FastAPI(title="Graduation Audit API", version="1.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5500",
-        "http://localhost:5500",
-        "http://127.0.0.1:5501",
-        "http://localhost:5501",
-    ],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
-)
-
+    raise RuntimeError(
+        "لم يتم العثور على بيانات اعتماد Firebase."
+    )
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
 
 
