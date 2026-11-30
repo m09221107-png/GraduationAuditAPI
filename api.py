@@ -2,6 +2,9 @@
 import os
 import json
 import tempfile
+import shutil
+import subprocess
+import pymupdf
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -231,60 +234,145 @@ def calculate_compliance_percentage(rules, results):
     }
 
 
-def get_word_page_numbers(file_path, paragraph_texts):
-    """يحاول قراءة أرقام الصفحات عبر Microsoft Word؛ لا يوقف التدقيق عند تعذره."""
-    try:
-        import pythoncom
-        import win32com.client
-    except ImportError:
-        return {}
 
-    page_numbers = {}
-    word = doc = None
-    initialized = False
+def get_word_page_numbers(file_path, paragraph_texts):
+    """استخراج أرقام الصفحات من PDF الناتج عن تحويل DOCX بواسطة LibreOffice."""
+
+    soffice = shutil.which("soffice")
+
+    if not soffice:
+        print("LibreOffice غير متوفر على الخادم.", flush=True)
+        return {}
 
     def normalize(value):
         return " ".join(
-            str(value).replace("\r", " ").replace("\x07", " ")
-            .replace("\xa0", " ").split()
-        )
+            str(value)
+            .replace("\r", " ")
+            .replace("\x07", " ")
+            .replace("\xa0", " ")
+            .replace("\u00ad", "")
+            .replace("\u200b", "")
+            .split()
+        ).casefold()
+
+    page_numbers = {}
 
     try:
-        pythoncom.CoInitialize()
-        initialized = True
-        word = win32com.client.DispatchEx("Word.Application")
-        word.Visible = False
-        word.DisplayAlerts = 0
-        doc = word.Documents.Open(
-            str(Path(file_path).resolve()), ReadOnly=True, AddToRecentFiles=False
-        )
-        doc.Repaginate()
-        word_paragraphs = doc.Paragraphs
-        indexed = []
-        for i in range(1, word_paragraphs.Count + 1):
-            paragraph = word_paragraphs(i)
-            text = normalize(paragraph.Range.Text)
-            if text:
-                indexed.append((text, int(paragraph.Range.Information(3))))
-        for index, text in enumerate(paragraph_texts, start=1):
-            normalized = normalize(text)
-            if normalized:
-                match = next((page for word_text, page in indexed if word_text == normalized), None)
-                if match is not None:
-                    page_numbers[index] = match
-    except Exception:
+        source_path = Path(file_path).resolve()
+
+        with tempfile.TemporaryDirectory(
+            prefix="graduation_audit_pages_"
+        ) as temporary_directory:
+
+            work_dir = Path(temporary_directory)
+            profile_dir = work_dir / "lo_profile"
+            output_dir = work_dir / "output"
+            output_dir.mkdir()
+
+            command = [
+                soffice,
+                f"-env:UserInstallation={profile_dir.as_uri()}",
+                "--headless",
+                "--convert-to",
+                "pdf:writer_pdf_Export",
+                "--outdir",
+                str(output_dir),
+                str(source_path)
+            ]
+
+            conversion = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False
+            )
+
+            pdf_path = output_dir / f"{source_path.stem}.pdf"
+
+            if conversion.returncode != 0 or not pdf_path.exists():
+                print(
+                    "فشل تحويل ملف Word إلى PDF:",
+                    conversion.stderr[:1000],
+                    flush=True
+                )
+                return {}
+
+            with pymupdf.open(str(pdf_path)) as pdf:
+
+                page_texts = [
+                    normalize(page.get_text("text"))
+                    for page in pdf
+                ]
+
+                if not page_texts:
+                    print("ملف PDF لا يحتوي على صفحات.", flush=True)
+                    return {}
+
+                print(
+                    f"عدد صفحات PDF الناتج: {len(page_texts)}",
+                    flush=True
+                )
+
+                for paragraph_index, paragraph_text in enumerate(
+                    paragraph_texts, start=1
+                ):
+                    target = normalize(paragraph_text)
+
+                    if len(target) < 3:
+                        continue
+
+                    matched_page = None
+
+                    # البحث عن الفقرة كاملة أولاً.
+                    for page_index, page_text in enumerate(page_texts):
+                        if target in page_text:
+                            matched_page = page_index + 1
+                            break
+
+                    # إذا امتدت الفقرة بين صفحتين، نبحث عن بدايتها.
+                    if matched_page is None:
+                        for prefix_length in (100, 80, 60, 40):
+                            if len(target) < prefix_length:
+                                continue
+
+                            prefix = target[:prefix_length]
+
+                            matches = [
+                                page_index + 1
+                                for page_index, page_text
+                                in enumerate(page_texts)
+                                if prefix in page_text
+                            ]
+
+                            # لا نعتمد المطابقة الجزئية إذا كانت ملتبسة.
+                            if len(matches) == 1:
+                                matched_page = matches[0]
+                                break
+
+                    if matched_page is not None:
+                        page_numbers[paragraph_index] = matched_page
+
+                print(
+                    f"تم تحديد صفحات {len(page_numbers)} فقرة من "
+                    f"أصل {len(paragraph_texts)} فقرة.",
+                    flush=True
+                )
+
+        return page_numbers
+
+    except subprocess.TimeoutExpired:
+        print("انتهت مهلة تحويل ملف Word إلى PDF.", flush=True)
         return {}
-    finally:
-        if doc is not None:
-            try: doc.Close(False)
-            except Exception: pass
-        if word is not None:
-            try: word.Quit()
-            except Exception: pass
-        if initialized:
-            try: pythoncom.CoUninitialize()
-            except Exception: pass
-    return page_numbers
+
+    except Exception as exc:
+        print(
+            "تعذر استخراج أرقام الصفحات:",
+            repr(exc),
+            flush=True
+        )
+        return {}
+
 
 
 

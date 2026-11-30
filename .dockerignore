@@ -1,0 +1,10 @@
+.git
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+FirebaseSecrets/
+*firebase-adminsdk*.json
+serviceAccountKey.json
