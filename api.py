@@ -10,8 +10,8 @@ from firebase_admin import credentials, firestore, auth as firebase_auth
 from fastapi import FastAPI, UploadFile, File, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
-import smtplib
-from email.message import EmailMessage
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from pydantic import BaseModel
 from chatbot_service import get_chatbot_response
 
@@ -79,44 +79,73 @@ app.add_middleware(
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
 
 
-def send_audit_email(recipient, filename, audit_id):
-    password = os.environ.get("GMAIL_APP_PASSWORD")
 
-    if not password:
-        print("لم يتم تعيين كلمة مرور Gmail.", flush=True)
+def send_audit_email(recipient, filename, audit_id):
+    """إرسال إشعار التدقيق عبر Google Apps Script باستخدام HTTPS."""
+
+    script_url = os.environ.get("GMAIL_SCRIPT_URL", "").strip()
+    shared_secret = os.environ.get("GMAIL_SCRIPT_SECRET", "").strip()
+
+    if not script_url or not shared_secret:
+        print("لم يتم ضبط إعدادات خدمة البريد في Render.", flush=True)
         return False
 
-    message = EmailMessage()
-    message["Subject"] = "اكتمل تدقيق مشروع التخرج"
-    message["From"] = GMAIL_ADDRESS
-    message["To"] = recipient
+    if not script_url.startswith("https://script.google.com/macros/s/") or not script_url.endswith("/exec"):
+        print("رابط خدمة البريد غير صالح.", flush=True)
+        return False
 
-    message.set_content(f"""
-مرحبًا،
+    payload = {
+        "secret": shared_secret,
+        "recipient": recipient,
+        "filename": filename,
+        "auditId": audit_id
+    }
 
-اكتمل تدقيق ملف مشروع التخرج الخاص بك بنجاح.
-
-اسم الملف: {filename}
-
-يمكنك الدخول إلى منصة مدقق مشاريع التخرج للاطلاع على نتائج التدقيق والملاحظات.
-
-مع تحيات،
-فريق مدقق مشاريع التخرج
-كلية تقنية المعلومات - جامعة مصراتة
-""")
+    request = Request(
+        script_url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json"
+        },
+        method="POST"
+    )
 
     try:
-        with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
-            server.starttls()
-            server.login(GMAIL_ADDRESS, password)
-            server.send_message(message)
+        # يتبع إعادة التوجيه التي تستخدمها Google Content Service.
+        with urlopen(request, timeout=45) as response:
+            response_text = response.read().decode("utf-8")
 
-        print(f"تم إرسال رسالة التدقيق إلى: {recipient}", flush=True)
-        return True
+        result = json.loads(response_text)
+
+        if result.get("success") is True:
+            print("تم إرسال رسالة التدقيق بنجاح.", flush=True)
+            return True
+
+        error_code = result.get("error", "unknown_error")
+        print(f"فشل إرسال البريد. رمز الخطأ: {error_code}", flush=True)
+        return False
+
+    except HTTPError as exc:
+        print(f"خطأ HTTP من خدمة البريد: {exc.code}", flush=True)
+        return False
+
+    except URLError as exc:
+        print(f"تعذر الاتصال بخدمة البريد: {exc.reason}", flush=True)
+        return False
+
+    except (TimeoutError, OSError) as exc:
+        print("حدث خطأ أثناء الاتصال بخدمة البريد:", repr(exc), flush=True)
+        return False
+
+    except json.JSONDecodeError:
+        print("استجابة خدمة البريد ليست بصيغة JSON صحيحة.", flush=True)
+        return False
 
     except Exception as exc:
-        print("تعذر إرسال البريد الإلكتروني:", repr(exc), flush=True)
+        print("خطأ غير متوقع أثناء إرسال البريد:", repr(exc), flush=True)
         return False
+
 def verify_student(authorization: str | None):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="يجب تسجيل الدخول أولًا.")
