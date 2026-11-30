@@ -235,135 +235,135 @@ def calculate_compliance_percentage(rules, results):
 
 
 
+
+
+
 def get_word_page_numbers(file_path, paragraph_texts):
-    """استخراج أرقام الصفحات من PDF الناتج عن تحويل DOCX بواسطة LibreOffice."""
+    """
+    استخراج أرقام صفحات تقريبية من DOCX باستخدام XML.
+    يعتمد على lastRenderedPageBreak وفواصل الصفحات والمقاطع،
+    مع الحفاظ على ترتيب الفقرات المباشرة واستبعاد فقرات الجداول.
+    """
+    import zipfile
+    import xml.etree.ElementTree as ET
 
-    soffice = shutil.which("soffice")
-
-    if not soffice:
-        print("LibreOffice غير متوفر على الخادم.", flush=True)
-        return {}
-
-    def normalize(value):
-        return " ".join(
-            str(value)
-            .replace("\r", " ")
-            .replace("\x07", " ")
-            .replace("\xa0", " ")
-            .replace("\u00ad", "")
-            .replace("\u200b", "")
-            .split()
-        ).casefold()
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
     page_numbers = {}
 
     try:
-        source_path = Path(file_path).resolve()
+        with zipfile.ZipFile(file_path, "r") as docx:
+            root = ET.fromstring(docx.read("word/document.xml"))
+            body = root.find(W + "body")
 
-        with tempfile.TemporaryDirectory(
-            prefix="graduation_audit_pages_"
-        ) as temporary_directory:
-
-            work_dir = Path(temporary_directory)
-            profile_dir = work_dir / "lo_profile"
-            output_dir = work_dir / "output"
-            output_dir.mkdir()
-
-            command = [
-                soffice,
-                f"-env:UserInstallation={profile_dir.as_uri()}",
-                "--headless",
-                "--convert-to",
-                "pdf:writer_pdf_Export",
-                "--outdir",
-                str(output_dir),
-                str(source_path)
-            ]
-
-            conversion = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False
-            )
-
-            pdf_path = output_dir / f"{source_path.stem}.pdf"
-
-            if conversion.returncode != 0 or not pdf_path.exists():
-                print(
-                    "فشل تحويل ملف Word إلى PDF:",
-                    conversion.stderr[:1000],
-                    flush=True
-                )
+            if body is None:
                 return {}
 
-            with pymupdf.open(str(pdf_path)) as pdf:
+            page = 1
+            direct_index = 0
+            previous_section_break = False
 
-                page_texts = [
-                    normalize(page.get_text("text"))
-                    for page in pdf
-                ]
+            for child in list(body):
+                kind = child.tag.split("}")[-1]
 
-                if not page_texts:
-                    print("ملف PDF لا يحتوي على صفحات.", flush=True)
-                    return {}
+                # لا تدخل فقرات الجداول ضمن ترقيم الفقرات المباشرة.
+                if kind == "tbl":
+                    table_paragraphs = child.findall(".//" + W + "p")
 
-                print(
-                    f"عدد صفحات PDF الناتج: {len(page_texts)}",
-                    flush=True
+                    # تقدير امتداد الجداول الكبيرة.
+                    if len(table_paragraphs) > 20:
+                        page += 1
+                        print(
+                            f"تم تقدير صفحة إضافية لجدول "
+                            f"يحتوي على {len(table_paragraphs)} فقرة.",
+                            flush=True
+                        )
+
+                    continue
+
+                if kind != "p":
+                    continue
+
+                direct_index += 1
+
+                paragraph_text = (
+                    paragraph_texts[direct_index - 1]
+                    if direct_index <= len(paragraph_texts)
+                    else ""
                 )
 
-                for paragraph_index, paragraph_text in enumerate(
-                    paragraph_texts, start=1
-                ):
-                    target = normalize(paragraph_text)
+                break_positions = []
+                explicit_page_breaks = 0
+                text_length = 0
 
-                    if len(target) < 3:
-                        continue
+                for element in child.iter():
+                    if element.tag == W + "t":
+                        text_length += len(element.text or "")
 
-                    matched_page = None
+                    elif element.tag == W + "lastRenderedPageBreak":
+                        break_positions.append(text_length)
 
-                    # البحث عن الفقرة كاملة أولاً.
-                    for page_index, page_text in enumerate(page_texts):
-                        if target in page_text:
-                            matched_page = page_index + 1
-                            break
+                    elif element.tag == W + "br":
+                        break_type = element.get(W + "type")
+                        if break_type == "page":
+                            explicit_page_breaks += 1
 
-                    # إذا امتدت الفقرة بين صفحتين، نبحث عن بدايتها.
-                    if matched_page is None:
-                        for prefix_length in (100, 80, 60, 40):
-                            if len(target) < prefix_length:
-                                continue
+                # منع احتساب علامة مكررة بعد فاصل المقطع.
+                if previous_section_break and break_positions:
+                    if break_positions[0] == 0:
+                        break_positions.pop(0)
 
-                            prefix = target[:prefix_length]
-
-                            matches = [
-                                page_index + 1
-                                for page_index, page_text
-                                in enumerate(page_texts)
-                                if prefix in page_text
-                            ]
-
-                            # لا نعتمد المطابقة الجزئية إذا كانت ملتبسة.
-                            if len(matches) == 1:
-                                matched_page = matches[0]
-                                break
-
-                    if matched_page is not None:
-                        page_numbers[paragraph_index] = matched_page
-
-                print(
-                    f"تم تحديد صفحات {len(page_numbers)} فقرة من "
-                    f"أصل {len(paragraph_texts)} فقرة.",
-                    flush=True
+                leading_breaks = sum(
+                    1 for position in break_positions
+                    if position == 0
                 )
 
-        return page_numbers
+                page += leading_breaks
 
-    except subprocess.TimeoutExpired:
-        print("انتهت مهلة تحويل ملف Word إلى PDF.", flush=True)
-        return {}
+                # حفظ رقم الصفحة حتى للفقرات الفارغة،
+                # للحفاظ على تطابق الفهرس مع python-docx.
+                if direct_index <= len(paragraph_texts):
+                    page_numbers[direct_index] = page
+
+                internal_breaks = sum(
+                    1 for position in break_positions
+                    if position > 0
+                )
+
+                page += internal_breaks + explicit_page_breaks
+
+                section_properties = child.find(
+                    "w:pPr/w:sectPr",
+                    {"w": W[1:-1]}
+                )
+
+                previous_section_break = False
+
+                if section_properties is not None:
+                    section_type = section_properties.find(
+                        "w:type",
+                        {"w": W[1:-1]}
+                    )
+
+                    section_value = (
+                        section_type.get(W + "val")
+                        if section_type is not None
+                        else "nextPage"
+                    )
+
+                    if section_value in (
+                        "nextPage", "oddPage", "evenPage"
+                    ):
+                        page += 1
+                        previous_section_break = True
+
+            print(
+                f"تم تحديد صفحات {len(page_numbers)} فقرة "
+                f"من أصل {len(paragraph_texts)}.",
+                flush=True
+            )
+
+            return page_numbers
 
     except Exception as exc:
         print(
@@ -372,8 +372,6 @@ def get_word_page_numbers(file_path, paragraph_texts):
             flush=True
         )
         return {}
-
-
 
 
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
