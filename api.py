@@ -35,6 +35,10 @@ from ai_content_checker import analyze_content
 
 class ChatbotRequest(BaseModel):
     message: str
+
+
+class StudentStatusRequest(BaseModel):
+    active: bool
 MAX_FILE_SIZE = 20 * 1024 * 1024
 
 def initialize_firebase():
@@ -76,7 +80,7 @@ app.add_middleware(
         "https://m09221107-png.github.io",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
@@ -175,7 +179,54 @@ def verify_student(authorization: str | None):
 
     return uid, profile
 
+def verify_admin(authorization: str | None):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="يجب تسجيل الدخول أولاً."
+        )
 
+    token = authorization.split(" ", 1)[1].strip()
+
+    try:
+        decoded = firebase_auth.verify_id_token(token)
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="انتهت جلسة الدخول أو أن رمز الدخول غير صالح."
+        )
+
+    uid = decoded.get("uid")
+
+    if not uid:
+        raise HTTPException(
+            status_code=401,
+            detail="تعذر تحديد حساب المستخدم."
+        )
+
+    profile_snapshot = db.collection("users").document(uid).get()
+
+    if not profile_snapshot.exists:
+        raise HTTPException(
+            status_code=403,
+            detail="ملف المسؤول غير موجود."
+        )
+
+    profile = profile_snapshot.to_dict() or {}
+
+    if profile.get("active") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="حساب المسؤول غير نشط."
+        )
+
+    if profile.get("role") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="هذه الخدمة مخصصة للمسؤول فقط."
+        )
+
+    return uid, profile
 def calculate_compliance_percentage(rules, results):
     supported_checks = {
         "font_size", "font_name", "line_spacing", "margins",
@@ -489,7 +540,87 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 @app.get("/api/health")
 def health():
     return {"success": True, "service": "graduation-audit-api"}
+@app.get("/api/admin/students")
+def get_admin_students(
+    authorization: str | None = Header(default=None),
+):
+    verify_admin(authorization)
 
+    students = []
+
+    students_ref = db.collection("users").where(
+        "role", "==", "student"
+    ).stream()
+
+    for student_doc in students_ref:
+        student = student_doc.to_dict() or {}
+
+        created_at = student.get("createdAt")
+
+        students.append({
+            "uid": student_doc.id,
+            "fullname": student.get("fullname", ""),
+            "email": student.get("email", ""),
+            "active": student.get("active") is True,
+            "createdAt": (
+                created_at.isoformat()
+                if hasattr(created_at, "isoformat")
+                else None
+            ),
+        })
+
+    students.sort(
+        key=lambda item: item["fullname"].lower()
+    )
+
+    return {
+        "success": True,
+        "students": students,
+        "total": len(students),
+        "active": sum(1 for s in students if s["active"]),
+        "inactive": sum(1 for s in students if not s["active"]),
+    }
+@app.patch("/api/admin/students/{student_uid}/status")
+def update_student_status(
+    student_uid: str,
+    request: StudentStatusRequest,
+    authorization: str | None = Header(default=None),
+):
+    admin_uid, _admin_profile = verify_admin(authorization)
+
+    student_ref = db.collection("users").document(student_uid)
+    student_snapshot = student_ref.get()
+
+    if not student_snapshot.exists:
+        raise HTTPException(
+            status_code=404,
+            detail="حساب الطالب غير موجود."
+        )
+
+    student = student_snapshot.to_dict() or {}
+
+    if student.get("role") != "student":
+        raise HTTPException(
+            status_code=403,
+            detail="يمكن تغيير حالة حسابات الطلاب فقط."
+        )
+
+    student_ref.update({
+        "active": request.active,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+        "updatedBy": admin_uid,
+    })
+
+    return {
+        "success": True,
+        "uid": student_uid,
+        "active": request.active,
+        "message": (
+            "تم تفعيل حساب الطالب بنجاح."
+            if request.active
+            else "تم تعطيل حساب الطالب بنجاح."
+        ),
+    }    
 
 @app.post("/api/audits")
 def create_audit(
