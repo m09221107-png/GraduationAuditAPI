@@ -551,10 +551,12 @@ def run_line_spacing_checks(document, active_rules):
     return results
     
 
+
 def run_page_margin_checks(document, rules):
     """فحص هوامش صفحات مستند Word وفق القواعد النشطة."""
 
     import re
+    from docx.oxml.ns import qn
 
     results = []
 
@@ -566,6 +568,27 @@ def run_page_margin_checks(document, rules):
     if not margin_rules:
         return results
 
+    # تحديد أول فقرة في كل قسم اعتمادًا على فواصل الأقسام في Word.
+    section_start_paragraphs = [0]
+    paragraph_index = 0
+
+    for element in document.element.body.iterchildren():
+
+        if element.tag == qn("w:p"):
+            paragraph_properties = element.find(qn("w:pPr"))
+
+            if paragraph_properties is not None:
+                section_properties = paragraph_properties.find(
+                    qn("w:sectPr")
+                )
+
+                if section_properties is not None:
+                    section_start_paragraphs.append(
+                        paragraph_index + 1
+                    )
+
+            paragraph_index += 1
+
     text = "\n".join(
         paragraph.text for paragraph in document.paragraphs
     )
@@ -576,6 +599,7 @@ def run_page_margin_checks(document, rules):
     language = "AR" if arabic_count >= english_count else "EN"
 
     for rule in margin_rules:
+
         rule_id = rule.get("ruleId") or rule.get("id")
         expected_value = rule.get("expectedValue", "")
 
@@ -619,7 +643,10 @@ def run_page_margin_checks(document, rules):
             })
             continue
 
-        for section_number, section in enumerate(document.sections, start=1):
+        for section_index, section in enumerate(document.sections):
+
+            section_number = section_index + 1
+
             actual_margins = {
                 "الأعلى": section.top_margin.cm,
                 "الأسفل": section.bottom_margin.cm,
@@ -637,6 +664,7 @@ def run_page_margin_checks(document, rules):
             differences = []
 
             for side, expected in expected_margins.items():
+
                 actual = actual_margins[side]
 
                 if abs(actual - expected) > 0.05:
@@ -646,6 +674,20 @@ def run_page_margin_checks(document, rules):
                     )
 
             if differences:
+
+                start_paragraph = (
+                    section_start_paragraphs[section_index]
+                    if section_index < len(section_start_paragraphs)
+                    else None
+                )
+
+                # لا نستخدم فهرسًا خارج عدد فقرات المستند.
+                if (
+                    start_paragraph is not None
+                    and start_paragraph >= len(document.paragraphs)
+                ):
+                    start_paragraph = None
+
                 results.append({
                     "ruleId": rule_id,
                     "check": "margins",
@@ -656,12 +698,10 @@ def run_page_margin_checks(document, rules):
                         + "؛ ".join(differences)
                     ),
                     "severity": rule.get("severity", "error"),
-                    "paragraph": None
+                    "paragraph": start_paragraph
                 })
 
     return results
-
-    
 
 def run_paper_size_checks(document, rules):
     """التحقق من أن حجم الورق A4 وفق القواعد النشطة."""

@@ -5,47 +5,48 @@ import time
 import re
 import random
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from google import genai
 from google.genai import types
 
 
-# أسماء النموذجين
+# أسماء النماذج الحالية دون تغيير
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite"
 ]
 
-# مهلة الاتصال بالمللي ثانية
 GEMINI_TIMEOUT = 120000
 
-# عدد المحاولات الإجمالي لكل جزء
-MAX_RETRIES = 5
+# محاولتان لكل نموذج، ثم الانتقال تلقائياً للنموذج الآخر
+MAX_RETRIES_PER_MODEL = 2
 
-# فترات الانتظار بين المحاولات
-RETRY_DELAYS = [15, 30, 60, 90]
+RETRY_DELAYS = [8, 18]
 
-# عدد النماذج التي تعمل بالتوازي
 MAX_WORKERS = 2
+
+FINAL_RETRY_DELAY = 30
+
+CHUNK_SIZE = 5000
 
 
 def _empty_result(message):
-    """إرجاع نتيجة فارغة مع توضيح سبب الفشل."""
-
     return {
         "success": False,
+        "partial_success": False,
         "message": message,
         "language_errors": [],
         "academic_notes": [],
-        "general_notes": []
+        "general_notes": [],
+        "failed_chunks": []
     }
 
 
 def _is_temporary_error(error):
-    """تحديد ما إذا كان الخطأ مؤقتًا ويمكن إعادة المحاولة."""
+    """التعرف على أخطاء الاتصال والضغط المؤقت."""
 
-    error_message = str(error).lower()
+    message = str(error).lower()
 
     temporary_codes = [
         "408", "429", "500", "502", "503", "504"
@@ -61,18 +62,19 @@ def _is_temporary_error(error):
         "connection reset",
         "connection error",
         "internal server error",
-        "deadline exceeded"
+        "deadline exceeded",
+        "unavailable"
     ]
-
-    if any(code in error_message for code in temporary_codes):
-        return True
-
-    if any(word in error_message for word in temporary_words):
-        return True
 
     status_code = getattr(error, "code", None)
 
     if status_code in [408, 429, 500, 502, 503, 504]:
+        return True
+
+    if any(code in message for code in temporary_codes):
+        return True
+
+    if any(word in message for word in temporary_words):
         return True
 
     return False
@@ -87,7 +89,6 @@ def _parse_json_response(response_text):
     result_text = response_text.strip()
 
     if result_text.startswith("```"):
-
         result_text = re.sub(
             r"^```(?:json)?\s*",
             "",
@@ -102,27 +103,53 @@ def _parse_json_response(response_text):
         ).strip()
 
     try:
-        return json.loads(result_text)
+        result = json.loads(result_text)
 
     except json.JSONDecodeError:
-
         start = result_text.find("{")
         end = result_text.rfind("}")
 
         if start == -1 or end == -1 or end <= start:
             raise ValueError(
-                "لم يتم العثور على كائن JSON في استجابة Gemini."
+                "لم يتم العثور على JSON صالح في استجابة Gemini."
             )
 
-        json_text = result_text[start:end + 1]
+        result = json.loads(result_text[start:end + 1])
 
-        return json.loads(json_text)
+    if not isinstance(result, dict):
+        raise ValueError("نتيجة Gemini ليست كائن JSON.")
+
+    language_errors = result.get("language_errors", [])
+    academic_notes = result.get("academic_notes", [])
+    general_notes = result.get("general_notes", [])
+
+    if not isinstance(language_errors, list):
+        raise ValueError("تنسيق الأخطاء اللغوية غير صحيح.")
+
+    if not isinstance(academic_notes, list):
+        raise ValueError("تنسيق الملاحظات الأكاديمية غير صحيح.")
+
+    if not isinstance(general_notes, list):
+        raise ValueError("تنسيق الملاحظات العامة غير صحيح.")
+
+    if not all(isinstance(item, dict) for item in language_errors):
+        raise ValueError("بعض الأخطاء اللغوية غير صحيحة.")
+
+    if not all(isinstance(item, dict) for item in academic_notes):
+        raise ValueError("بعض الملاحظات الأكاديمية غير صحيحة.")
+
+    if not all(isinstance(item, str) for item in general_notes):
+        raise ValueError("بعض الملاحظات العامة غير صحيحة.")
+
+    return {
+        "language_errors": language_errors,
+        "academic_notes": academic_notes,
+        "general_notes": general_notes
+    }
 
 
-def split_text_into_chunks(text, chunk_size=5000):
-    """
-    تقسيم نص المشروع إلى أجزاء مع المحافظة على الفقرات قدر الإمكان.
-    """
+def split_text_into_chunks(text, chunk_size=CHUNK_SIZE):
+    """تقسيم النص مع المحافظة على الفقرات قدر الإمكان."""
 
     paragraphs = text.splitlines()
 
@@ -130,35 +157,34 @@ def split_text_into_chunks(text, chunk_size=5000):
     current_chunk = ""
 
     for paragraph in paragraphs:
-
         paragraph = paragraph.strip()
 
         if not paragraph:
             continue
 
         if len(paragraph) > chunk_size:
-
             if current_chunk:
                 chunks.append(current_chunk)
                 current_chunk = ""
 
-            for i in range(0, len(paragraph), chunk_size):
+            for start in range(0, len(paragraph), chunk_size):
                 chunks.append(
-                    paragraph[i:i + chunk_size]
+                    paragraph[start:start + chunk_size]
                 )
 
             continue
 
-        if len(current_chunk) + len(paragraph) + 1 <= chunk_size:
+        candidate = (
+            current_chunk + "\n" + paragraph
+            if current_chunk else paragraph
+        )
 
-            if current_chunk:
-                current_chunk += "\n" + paragraph
-            else:
-                current_chunk = paragraph
-
+        if len(candidate) <= chunk_size:
+            current_chunk = candidate
         else:
+            if current_chunk:
+                chunks.append(current_chunk)
 
-            chunks.append(current_chunk)
             current_chunk = paragraph
 
     if current_chunk:
@@ -167,14 +193,57 @@ def split_text_into_chunks(text, chunk_size=5000):
     return chunks
 
 
+
 def _build_prompt(chunk, chunk_index, total_chunks):
-    """إنشاء تعليمات تحليل الجزء."""
+
+    is_first_chunk = chunk_index == 1
+    is_last_chunk = chunk_index == total_chunks
+
+    if is_last_chunk:
+        chunk_position = (
+            "هذا هو الجزء الأخير من المشروع. "
+            "يمكنك تقييم نهاية المشروع، لكن لا تفترض أن النص ناقص "
+            "لمجرد أنه ينتهي بعنوان أو نقطتين أو عبارة تمهيدية. "
+            "لا تسجل انقطاع النص إلا إذا كان هناك دليل واضح "
+            "على أن المشروع انتهى فعلاً وسط جملة أو فكرة غير مكتملة."
+        )
+    else:
+        chunk_position = (
+            "هذا ليس الجزء الأخير من المشروع. "
+            "توجد أجزاء أخرى بعده، وقد تكون تكملة أي جملة أو عنوان "
+            "أو فكرة تظهر في نهاية هذا الجزء موجودة في الجزء التالي. "
+            "ممنوع اعتبار نهاية هذا الجزء نهاية للمشروع. "
+            "ممنوع تسجيل ملاحظة انقطاع النص أو عدم اكتمال الفكرة "
+            "بسبب أن النص توقف عند نهاية هذه القطعة."
+        )
 
     return f"""
 أنت مراجع أكاديمي متخصص في مراجعة مشاريع التخرج في مجال تقنية المعلومات.
 
-أنت تحلل جزءًا من مشروع تخرج، وليس المشروع كاملًا.
-راجع النص المرفق بدقة، ولا تقدم إلا الملاحظات التي يوجد عليها دليل واضح في هذا الجزء.
+أنت تحلل جزءاً من مشروع تخرج مقسم إلى أجزاء متتابعة.
+هذا الجزء ليس بالضرورة نصاً مستقلاً أو مكتملاً.
+
+معلومات الجزء:
+- رقم الجزء: {chunk_index}
+- عدد الأجزاء الكلي: {total_chunks}
+- هل هو الجزء الأول؟: {"نعم" if is_first_chunk else "لا"}
+- هل هو الجزء الأخير؟: {"نعم" if is_last_chunk else "لا"}
+
+تعليمات مهمة جداً بشأن حدود الأجزاء:
+
+{chunk_position}
+
+- نهاية الجزء الحالي قد تكون مجرد حد تقني ناتج عن تقسيم الملف.
+- لا تعتبر توقف النص عند نهاية الجزء دليلاً على نقص المحتوى.
+- لا تعتبر عنواناً مثل "مشكلة المشروع:" غير مكتمل لمجرد ظهوره في نهاية الجزء.
+- لا تسجل ملاحظة مثل "انقطاع النص في نهاية الجزء" أو
+  "عدم اكتمال الفقرة في نهاية النص" بسبب حدود التقسيم.
+- لا تستنتج غياب تكملة الفكرة من الجزء الحالي؛ فقد تكون في الجزء التالي.
+- لا تحكم على اكتمال المشروع أو الفصل من جزء منفرد.
+- قيّم فقط المعلومات والعبارات التي يظهر عليها دليل واضح داخل النص.
+- لا تخترع تكملة للنص ولا تفترض وجود مشكلة غير مثبتة.
+
+راجع النص المرفق بدقة، ولا تقدم إلا الملاحظات التي يوجد عليها دليل واضح.
 
 أخرج النتيجة بصيغة JSON صحيحة فقط، دون Markdown أو أي نص خارج JSON.
 
@@ -205,59 +274,51 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 أولاً: التدقيق اللغوي
 
 - اكتشف الأخطاء الإملائية والنحوية والصرفية الواضحة فقط.
-- انقل العبارة الأصلية كما وردت حرفيًا.
+- انقل العبارة الأصلية كما وردت حرفياً.
 - اقترح أقل تعديل ممكن لإصلاح الخطأ.
-- لا تعتبر تحسين الأسلوب أو إعادة الصياغة خطأً لغويًا.
+- لا تعتبر تحسين الأسلوب أو إعادة الصياغة خطأً لغوياً.
 - لا تعتبر المسافات وعلامات الترقيم وتنسيق المصطلحات التقنية أخطاء لغوية.
 - لا تعتبر الأسماء الشخصية وأسماء الجامعات والأماكن والمصطلحات التقنية أخطاء لمجرد عدم شيوعها.
 - لا تقترح حذف كلمات أو إضافة معلومات غير موجودة.
 - لا تكرر العبارة أو الخطأ نفسه.
-- إذا كان التصحيح يعتمد على السياق وغير مؤكد، فلا تسجله.
 - لا تسجل إلا الأخطاء ذات الثقة العالية.
-- لا تسجل العبارة على أنها خطأ إذا كان التصحيح المقترح مطابقًا للأصل.
-- لا تغيّر زمن الفعل أو صياغة الجملة لمجرد تفضيل أسلوب آخر.
 
 ثانياً: المراجعة الأكاديمية
 
 - افحص وضوح مشكلة المشروع وأهدافه وفكرته.
 - افحص ترابط الأفكار وتسلسلها.
 - لاحظ التكرار الواضح الذي يمكن إثباته من النص.
-- حدد المعلومات التي تحتاج إلى توضيح إذا كان غيابها مؤثرًا.
+- حدد المعلومات التي تحتاج إلى توضيح إذا كان غيابها مؤثراً.
 - اربط كل ملاحظة بعبارة أو موضع واضح من النص.
+- لا تعتبر الفكرة غير مكتملة لمجرد أن شرحها لم ينته في هذا الجزء.
+- لا تسجل ملاحظة عن انقطاع النص بسبب نهاية الجزء.
 
-قواعد مهمة جدًا عند مراجعة المنهجية والدراسات السابقة:
+قواعد مهمة عند مراجعة المنهجية والدراسات السابقة:
 
 - ميّز بين المشروع الحالي والدراسات السابقة.
 - لا تعتبر المنهجية المذكورة في دراسة سابقة هي منهجية المشروع الحالي.
-- لا تعتبر اختلاف منهجيات الدراسات السابقة عن منهجية المشروع الحالي تضاربًا.
-- لا تسجل تضاربًا في المنهجية إلا إذا وردت عبارتان متعارضتان بوضوح تصفان منهجية المشروع الحالي نفسه.
+- لا تعتبر اختلاف منهجيات الدراسات السابقة عن منهجية المشروع الحالي تضارباً.
+- لا تسجل تضارباً إلا إذا وردت عبارتان متعارضتان تصفان منهجية المشروع الحالي نفسه.
 - لا تفترض أن كل معلومة غير موجودة في هذا الجزء غير موجودة في بقية المشروع.
 - لا تحكم على اكتمال فصل أو مشروع كامل من جزء واحد.
-- لا تعتبر نهاية الجزء دليلًا على نقص فصل أو عنوان أو فقرة.
 - لا تخترع مراجع أو معلومات أو نتائج.
 
 ثالثاً: الملاحظات العامة
 
-- أضف فقط الملاحظات المهمة التي لا تندرج ضمن القسمين السابقين.
-- لا تكرر أي ملاحظة سبق تسجيلها داخل هذا الجزء.
-- لا تضف ملاحظات شكلية أو اقتراحات تجميلية بسيطة.
+- أضف الملاحظات المهمة فقط.
+- لا تكرر الملاحظات السابقة.
+- لا تضف ملاحظات شكلية بسيطة.
 - لا تذكر مشكلة إلا إذا كان لها دليل واضح.
 
-رابعاً: الثقة والأهمية
+قواعد الثقة والأهمية:
 
 - confidence: استخدم high فقط للأخطاء اللغوية الواضحة.
-- severity: استخدم high للمشكلات الأكاديمية المؤثرة، وmedium للمشكلات التي تحتاج تحسينًا، وlow للملاحظات البسيطة.
-- لا ترفع درجة الخطورة دون دليل.
-
-قواعد نهائية:
-
+- severity: استخدم high للمشكلات الأكاديمية المؤثرة، وmedium للمشكلات التي تحتاج تحسيناً، وlow للملاحظات البسيطة.
 - الدقة أهم من عدد الملاحظات.
 - لا تخترع أخطاء لإظهار أن التحليل قام بعمله.
-- إذا لم تجد مشكلة واضحة، أعد قائمة فارغة للقسم المعني.
-- اجعل النصوص التفسيرية باللغة العربية، مع إبقاء المصطلحات التقنية وأسماء الحقول كما هي عند الحاجة.
-- أعد JSON صالحًا يمكن قراءته باستخدام json.loads.
-
-هذا الجزء رقم {chunk_index} من أصل {total_chunks}.
+- إذا لم تجد مشكلة، أعد قائمة فارغة للقسم المعني.
+- اكتب باللغة العربية مع إبقاء المصطلحات التقنية كما هي عند الحاجة.
+- أعد JSON صالحاً يمكن قراءته باستخدام json.loads.
 
 النص المراد تحليله:
 
@@ -266,18 +327,15 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 
 
 def _analyze_single_chunk(
-    client,
-    model,
+    api_key,
     chunk,
     chunk_index,
     total_chunks
 ):
-    """تحليل جزء واحد باستخدام النموذج المحدد."""
-
-    print(
-        f"بدء تحليل الجزء {chunk_index} من {total_chunks} "
-        f"باستخدام {model}..."
-    )
+    """
+    تحليل الجزء باستخدام النموذجين بالتتابع.
+    إذا فشل الأول ينتقل إلى الثاني.
+    """
 
     prompt = _build_prompt(
         chunk,
@@ -285,172 +343,213 @@ def _analyze_single_chunk(
         total_chunks
     )
 
-    response = None
+    # تغيير أولوية النماذج بين الأجزاء
+    # حتى لا يعتمد جميع الأجزاء على نموذج واحد.
+    model_order = GEMINI_MODELS[
+        (chunk_index - 1) % len(GEMINI_MODELS):
+    ] + GEMINI_MODELS[
+        :(chunk_index - 1) % len(GEMINI_MODELS)
+    ]
+
     last_error = None
 
-    for attempt in range(MAX_RETRIES):
-
-        try:
-
-            print(
-                f"الاتصال بـ {model} لتحليل الجزء {chunk_index}..."
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GEMINI_TIMEOUT,
+            retry_options=types.HttpRetryOptions(
+                attempts=1
             )
-
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0,
-                    max_output_tokens=4096,
-                    response_mime_type="application/json"
-                )
-            )
-
-            break
-
-        except Exception as error:
-
-            last_error = error
-
-            print(
-                f"خطأ Gemini في الجزء {chunk_index} "
-                f"باستخدام {model} "
-                f"المحاولة {attempt + 1}: "
-                f"{type(error).__name__}: {error}"
-            )
-
-            if not _is_temporary_error(error):
-                raise
-
-            if attempt == MAX_RETRIES - 1:
-                raise
-
-            wait_time = (
-                RETRY_DELAYS[attempt] + random.uniform(0, 5)
-            )
-
-            print(
-                f"إعادة محاولة الجزء {chunk_index} "
-                f"بعد {wait_time:.1f} ثانية."
-            )
-
-            time.sleep(wait_time)
-
-    if response is None:
-
-        if last_error:
-            raise last_error
-
-        raise RuntimeError(
-            f"لم يتم الحصول على استجابة للجزء {chunk_index}."
         )
-
-    result_text = response.text
-
-    if not result_text or not result_text.strip():
-        raise ValueError(
-            f"أعاد Gemini استجابة فارغة للجزء {chunk_index}."
-        )
-
-    result = _parse_json_response(result_text)
-
-    if not isinstance(result, dict):
-        raise ValueError(
-            f"نتيجة الجزء {chunk_index} ليست كائن JSON."
-        )
-
-    language_errors = result.get("language_errors", [])
-    academic_notes = result.get("academic_notes", [])
-    general_notes = result.get("general_notes", [])
-
-    if not isinstance(language_errors, list):
-        raise ValueError("تنسيق الأخطاء اللغوية غير صحيح.")
-
-    if not isinstance(academic_notes, list):
-        raise ValueError("تنسيق الملاحظات الأكاديمية غير صحيح.")
-
-    if not isinstance(general_notes, list):
-        raise ValueError("تنسيق الملاحظات العامة غير صحيح.")
-
-    if not all(isinstance(item, dict) for item in language_errors):
-        raise ValueError("بعض الأخطاء اللغوية غير صحيحة.")
-
-    if not all(isinstance(item, dict) for item in academic_notes):
-        raise ValueError("بعض الملاحظات الأكاديمية غير صحيحة.")
-
-    if not all(isinstance(item, str) for item in general_notes):
-        raise ValueError("بعض الملاحظات العامة غير صحيحة.")
-
-    print(
-        f"اكتمل تحليل الجزء {chunk_index} باستخدام {model}."
     )
 
-    return {
-        "language_errors": language_errors,
-        "academic_notes": academic_notes,
-        "general_notes": general_notes
-    }
-
-
-def _analyze_model_chunks(api_key, model, assigned_chunks, total_chunks):
-    """
-    تشغيل نموذج واحد على الأجزاء المخصصة له.
-    كل نموذج يعمل داخل عامل مستقل وباتصال مستقل.
-    """
-
-    client = None
-    model_results = []
-
     try:
+        for model in model_order:
 
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(
-                timeout=GEMINI_TIMEOUT,
-                retry_options=types.HttpRetryOptions(
-                    attempts=1
-                )
+            print(
+                f"الجزء {chunk_index}: تجربة النموذج {model}.",
+                flush=True
             )
+
+            for attempt in range(MAX_RETRIES_PER_MODEL):
+
+                try:
+                    print(
+                        f"الجزء {chunk_index} - "
+                        f"{model} - المحاولة {attempt + 1}.",
+                        flush=True
+                    )
+
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0,
+                            max_output_tokens=4096,
+                            response_mime_type="application/json"
+                        )
+                    )
+
+                    result = _parse_json_response(response.text)
+
+                    print(
+                        f"نجح تحليل الجزء {chunk_index} "
+                        f"باستخدام {model}.",
+                        flush=True
+                    )
+
+                    return result
+
+                except Exception as error:
+                    last_error = error
+
+                    print(
+                        f"فشل الجزء {chunk_index} "
+                        f"باستخدام {model}: "
+                        f"{type(error).__name__}: {error}",
+                        flush=True
+                    )
+
+                    # الأخطاء غير المؤقتة لا تحتاج تكرار
+                    if not _is_temporary_error(error):
+                        break
+
+                    # انتهت محاولات هذا النموذج
+                    if attempt == MAX_RETRIES_PER_MODEL - 1:
+                        break
+
+                    wait_time = (
+                        RETRY_DELAYS[attempt]
+                        + random.uniform(0, 3)
+                    )
+
+                    print(
+                        f"انتظار {wait_time:.1f} ثانية "
+                        f"قبل إعادة المحاولة.",
+                        flush=True
+                    )
+
+                    time.sleep(wait_time)
+
+            print(
+                f"الانتقال إلى النموذج التالي للجزء {chunk_index}.",
+                flush=True
+            )
+
+        raise RuntimeError(
+            f"فشل النموذجان في تحليل الجزء {chunk_index}. "
+            f"آخر خطأ: {last_error}"
         )
 
-        for chunk_index, chunk in assigned_chunks:
-
-            result = _analyze_single_chunk(
-                client=client,
-                model=model,
-                chunk=chunk,
-                chunk_index=chunk_index,
-                total_chunks=total_chunks
-            )
-
-            model_results.append(
-                (chunk_index, result)
-            )
-
-        return model_results
-
     finally:
+        try:
+            client.close()
+        except Exception:
+            pass
 
-        if client is not None:
 
-            try:
-                client.close()
+def _analyze_chunk_worker(
+    api_key,
+    chunk,
+    chunk_index,
+    total_chunks
+):
+    """عامل مستقل لمعالجة جزء واحد دون إيقاف بقية الأجزاء."""
 
-            except Exception as close_error:
+    try:
+        result = _analyze_single_chunk(
+            api_key,
+            chunk,
+            chunk_index,
+            total_chunks
+        )
 
-                print(
-                    f"تعذر إغلاق اتصال {model}: {close_error}"
-                )
+        return chunk_index, result, None
+
+    except Exception as error:
+        print(
+            f"تعذر تحليل الجزء {chunk_index}: {error}",
+            flush=True
+        )
+
+        return chunk_index, None, str(error)
+
+
+def _remove_duplicates(results_by_chunk, total_chunks):
+
+    all_language_errors = []
+    all_academic_notes = []
+    all_general_notes = []
+
+    for index in range(1, total_chunks + 1):
+
+        result = results_by_chunk.get(index)
+
+        if not result:
+            continue
+
+        all_language_errors.extend(
+            result["language_errors"]
+        )
+
+        all_academic_notes.extend(
+            result["academic_notes"]
+        )
+
+        all_general_notes.extend(
+            result["general_notes"]
+        )
+
+    unique_language_errors = []
+    seen_language_errors = set()
+
+    for item in all_language_errors:
+
+        key = (
+            item.get("original", ""),
+            item.get("correction", "")
+        )
+
+        if key not in seen_language_errors:
+            seen_language_errors.add(key)
+            unique_language_errors.append(item)
+
+    unique_academic_notes = []
+    seen_academic_notes = set()
+
+    for item in all_academic_notes:
+
+        key = (
+            item.get("title", ""),
+            item.get("description", "")
+        )
+
+        if key not in seen_academic_notes:
+            seen_academic_notes.add(key)
+            unique_academic_notes.append(item)
+
+    unique_general_notes = list(
+        dict.fromkeys(all_general_notes)
+    )
+
+    return (
+        unique_language_errors,
+        unique_academic_notes,
+        unique_general_notes
+    )
+
 
 
 def analyze_project(text):
     """
-    تحليل المشروع باستخدام نموذجين من Gemini بالتوازي،
-    ثم تجميع النتائج حسب ترتيب الأجزاء.
+    تحليل المشروع باستخدام نموذجين من Gemini.
+    كل جزء لديه آلية إعادة محاولة وانتقال تلقائي.
     """
 
     if not isinstance(text, str) or not text.strip():
-        return _empty_result("لا يوجد نص كافٍ للتحليل.")
+        return _empty_result(
+            "لا يوجد نص كافٍ للتحليل."
+        )
 
     api_key = os.getenv("GEMINI_API_KEY")
 
@@ -461,10 +560,7 @@ def analyze_project(text):
 
     api_key = api_key.strip()
 
-    chunks = split_text_into_chunks(
-        text,
-        chunk_size=5000
-    )
+    chunks = split_text_into_chunks(text)
 
     if not chunks:
         return _empty_result(
@@ -474,180 +570,190 @@ def analyze_project(text):
     total_chunks = len(chunks)
 
     print(
-        f"عدد أجزاء المشروع للتحليل: {total_chunks}"
+        f"عدد أجزاء المشروع للتحليل: {total_chunks}",
+        flush=True
     )
 
     print(
-        "سيتم استخدام النموذجين بالتوازي:"
+        "سيتم استخدام نظام المحاولة والانتقال التلقائي بين النموذجين:",
+        flush=True
     )
 
     for model in GEMINI_MODELS:
-        print(f"- {model}")
-
-    # توزيع الأجزاء بالتناوب بين النموذجين
-    first_model_chunks = [
-        (index, chunk)
-        for index, chunk in enumerate(chunks, start=1)
-        if index % 2 == 1
-    ]
-
-    second_model_chunks = [
-        (index, chunk)
-        for index, chunk in enumerate(chunks, start=1)
-        if index % 2 == 0
-    ]
+        print(f"- {model}", flush=True)
 
     results_by_chunk = {}
+    failed_chunks = {}
 
-    try:
+    # المرحلة الأولى: تحليل الأجزاء بالتوازي
+    with ThreadPoolExecutor(
+        max_workers=MAX_WORKERS
+    ) as executor:
 
-        print(
-            f"{GEMINI_MODELS[0]} سيحلل "
-            f"{len(first_model_chunks)} أجزاء."
-        )
+        futures = []
 
-        print(
-            f"{GEMINI_MODELS[1]} سيحلل "
-            f"{len(second_model_chunks)} أجزاء."
-        )
+        for index, chunk in enumerate(chunks, start=1):
 
-        # تشغيل النموذجين في الوقت نفسه
-        with ThreadPoolExecutor(
-            max_workers=MAX_WORKERS
-        ) as executor:
-
-            first_future = executor.submit(
-                _analyze_model_chunks,
+            future = executor.submit(
+                _analyze_chunk_worker,
                 api_key,
-                GEMINI_MODELS[0],
-                first_model_chunks,
+                chunk,
+                index,
                 total_chunks
             )
 
-            second_future = executor.submit(
-                _analyze_model_chunks,
-                api_key,
-                GEMINI_MODELS[1],
-                second_model_chunks,
-                total_chunks
-            )
+            futures.append(future)
 
-            # استلام نتائج النموذج الأول
-            first_results = first_future.result()
+        # جمع نتائج جميع المهام بعد اكتمالها
+        for future in as_completed(futures):
 
-            # استلام نتائج النموذج الثاني
-            second_results = second_future.result()
+            try:
+                chunk_index, result, error = future.result()
 
-        # جمع النتائج من النموذجين
-        for chunk_index, result in first_results:
-            results_by_chunk[chunk_index] = result
+                if error is None and result is not None:
 
-        for chunk_index, result in second_results:
-            results_by_chunk[chunk_index] = result
+                    results_by_chunk[chunk_index] = result
 
-        # التأكد من اكتمال جميع الأجزاء
-        if len(results_by_chunk) != total_chunks:
-            raise RuntimeError(
-                "لم تكتمل نتائج جميع أجزاء المشروع."
-            )
+                    print(
+                        f"تم تسجيل نتائج الجزء {chunk_index} بنجاح.",
+                        flush=True
+                    )
 
-        all_language_errors = []
-        all_academic_notes = []
-        all_general_notes = []
+                else:
 
-        # تجميع النتائج وفق ترتيب أجزاء المشروع
-        for chunk_index in range(1, total_chunks + 1):
+                    failed_chunks[chunk_index] = (
+                        error or "نتيجة التحليل فارغة."
+                    )
 
-            result = results_by_chunk[chunk_index]
+                    print(
+                        f"تم تسجيل فشل الجزء {chunk_index}.",
+                        flush=True
+                    )
 
-            all_language_errors.extend(
-                result["language_errors"]
-            )
+            except Exception as error:
 
-            all_academic_notes.extend(
-                result["academic_notes"]
-            )
+                print(
+                    f"حدث خطأ أثناء استلام نتيجة إحدى المهام: {error}",
+                    flush=True
+                )
 
-            all_general_notes.extend(
-                result["general_notes"]
-            )
-
-        # إزالة تكرار الأخطاء اللغوية
-        unique_language_errors = []
-        seen_language_errors = set()
-
-        for item in all_language_errors:
-
-            key = (
-                item.get("original", ""),
-                item.get("correction", "")
-            )
-
-            if key not in seen_language_errors:
-                seen_language_errors.add(key)
-                unique_language_errors.append(item)
-
-        # إزالة تكرار الملاحظات الأكاديمية
-        unique_academic_notes = []
-        seen_academic_notes = set()
-
-        for item in all_academic_notes:
-
-            key = (
-                item.get("title", ""),
-                item.get("description", "")
-            )
-
-            if key not in seen_academic_notes:
-                seen_academic_notes.add(key)
-                unique_academic_notes.append(item)
-
-        # إزالة تكرار الملاحظات العامة
-        unique_general_notes = list(
-            dict.fromkeys(all_general_notes)
-        )
+    # المرحلة الثانية: إعادة محاولة الأجزاء الفاشلة
+    if failed_chunks:
 
         print(
-            "اكتمل تحليل جميع أجزاء المشروع باستخدام النموذجين."
+            "بدء المرحلة النهائية لإعادة تحليل الأجزاء الفاشلة.",
+            flush=True
         )
 
-        print(
-            f"الأخطاء اللغوية: {len(unique_language_errors)}"
-        )
+        failed_indexes = sorted(failed_chunks.keys())
+
+        for chunk_index in failed_indexes:
+
+            print(
+                f"إعادة المحاولة النهائية للجزء {chunk_index}.",
+                flush=True
+            )
+
+            print(
+                f"انتظار {FINAL_RETRY_DELAY} ثانية قبل إعادة المحاولة.",
+                flush=True
+            )
+
+            time.sleep(FINAL_RETRY_DELAY)
+
+            try:
+
+                result = _analyze_single_chunk(
+                    api_key,
+                    chunks[chunk_index - 1],
+                    chunk_index,
+                    total_chunks
+                )
+
+                results_by_chunk[chunk_index] = result
+
+                failed_chunks.pop(chunk_index, None)
+
+                print(
+                    f"نجحت إعادة تحليل الجزء {chunk_index}.",
+                    flush=True
+                )
+
+            except Exception as error:
+
+                failed_chunks[chunk_index] = str(error)
+
+                print(
+                    f"فشلت المحاولة النهائية للجزء "
+                    f"{chunk_index}: {error}",
+                    flush=True
+                )
+
+    # المرحلة الثالثة: تجميع نتائج الأجزاء الناجحة
+    (
+        language_errors,
+        academic_notes,
+        general_notes
+    ) = _remove_duplicates(
+        results_by_chunk,
+        total_chunks
+    )
+
+    completed_count = len(results_by_chunk)
+
+    failed_indexes = sorted(failed_chunks.keys())
+
+    print(
+        f"الأجزاء الناجحة: {completed_count} من {total_chunks}",
+        flush=True
+    )
+
+    if failed_indexes:
 
         print(
-            f"الملاحظات الأكاديمية: {len(unique_academic_notes)}"
-        )
-
-        print(
-            f"الملاحظات العامة: {len(unique_general_notes)}"
+            f"الأجزاء التي تعذر تحليلها: {failed_indexes}",
+            flush=True
         )
 
         return {
-            "success": True,
-            "message": "اكتمل تحليل جميع أجزاء المشروع بنجاح.",
-            "language_errors": unique_language_errors,
-            "academic_notes": unique_academic_notes,
-            "general_notes": unique_general_notes
+            "success": False,
+            "partial_success": completed_count > 0,
+            "message": (
+                "التحليل غير مكتمل. "
+                f"نجح تحليل {completed_count} من {total_chunks} أجزاء."
+            ),
+            "language_errors": language_errors,
+            "academic_notes": academic_notes,
+            "general_notes": general_notes,
+            "failed_chunks": failed_indexes
         }
 
-    except json.JSONDecodeError as error:
+    print(
+        "اكتمل تحليل جميع أجزاء المشروع بنجاح.",
+        flush=True
+    )
 
-        print(f"خطأ في قراءة JSON: {error}")
+    print(
+        f"الأخطاء اللغوية: {len(language_errors)}",
+        flush=True
+    )
 
-        return _empty_result(
-            f"تعذر قراءة نتائج Gemini بصيغة JSON. "
-            f"السطر: {error.lineno}، العمود: {error.colno}."
-        )
+    print(
+        f"الملاحظات الأكاديمية: {len(academic_notes)}",
+        flush=True
+    )
 
-    except Exception as error:
+    print(
+        f"الملاحظات العامة: {len(general_notes)}",
+        flush=True
+    )
 
-        error_message = (
-            f"تعذر إجراء التحليل باستخدام Gemini: "
-            f"{type(error).__name__}: {error}"
-        )
-
-        print(error_message)
-
-        # الحفاظ على الانتقال إلى Ollama عند فشل Gemini
-        return _empty_result(error_message)
+    return {
+        "success": True,
+        "partial_success": False,
+        "message": "اكتمل تحليل جميع أجزاء المشروع بنجاح.",
+        "language_errors": language_errors,
+        "academic_notes": academic_notes,
+        "general_notes": general_notes,
+        "failed_chunks": []
+    }

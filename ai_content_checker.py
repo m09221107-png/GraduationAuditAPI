@@ -2,8 +2,13 @@
 import json
 import urllib.request
 import urllib.error
+
 from gemini_checker import analyze_project
 
+
+# إعدادات Ollama الاحتياطي
+# ملاحظة: localhost في Render يشير إلى خادم Render نفسه،
+# وليس إلى جهازك الشخصي.
 OLLAMA_URL = "http://localhost:11434/api/generate"
 MODEL_NAME = "qwen2.5:1.5b"
 
@@ -41,7 +46,8 @@ def split_text(text):
         if len(candidate) <= CHUNK_SIZE:
             current_chunk = candidate
         else:
-            chunks.append(current_chunk)
+            if current_chunk:
+                chunks.append(current_chunk)
             current_chunk = paragraph
 
     if current_chunk:
@@ -51,7 +57,7 @@ def split_text(text):
 
 
 def analyze_chunk(chunk, number, total):
-    """إرسال جزء واحد إلى النموذج وتحليل محتواه."""
+    """إرسال جزء واحد إلى Ollama وتحليل محتواه."""
 
     prompt = f"""
 أنت مساعد لمراجعة المحتوى الأكاديمي لمشاريع التخرج.
@@ -120,92 +126,92 @@ def analyze_chunk(chunk, number, total):
     return result.get("response", "").strip()
 
 
-def analyze_content(paragraphs):
-    """تحليل المحتوى الأكاديمي لنص مستند Word."""
+def _format_gemini_result(gemini_result):
+    """تنسيق نتائج Gemini سواء اكتمل التحليل أو اكتمل جزئياً."""
 
-    text = "\n".join(
-        paragraph.strip()
-        for paragraph in paragraphs
-        if paragraph and paragraph.strip()
-    )
+    analyses = []
 
-    if not text:
-        return "لم يتم العثور على نص قابل للتحليل."
+    language_errors = gemini_result.get("language_errors") or []
+    academic_notes = gemini_result.get("academic_notes") or []
+    general_notes = gemini_result.get("general_notes") or []
 
-    if len(text) < MIN_TEXT_LENGTH:
-        return (
-            "النص قصير جدًا لإجراء تحليل أكاديمي موثوق. "
-            "يرجى توفير نص أطول لتحليل وضوح الأفكار وترابطها والتكرار."
-        )
-            # المحاولة الأولى: استخدام Gemini
-    print("بدء تحليل المحتوى باستخدام Gemini...", flush=True)
+    analyses.append("نتائج التدقيق اللغوي:")
 
-    try:
-        print("عدد أحرف النص المرسل إلى Gemini:", len(text), flush=True)
-        gemini_result = analyze_project(text)
-        
-        if gemini_result.get("success"):
-            analyses = []
+    if language_errors:
+        for error in language_errors:
+            if not isinstance(error, dict):
+                continue
 
-            language_errors = gemini_result.get("language_errors", [])
-            academic_notes = gemini_result.get("academic_notes", [])
-            general_notes = gemini_result.get("general_notes", [])
+            analyses.append(
+                f"- النص الأصلي: {error.get('original', '')}\n"
+                f"التصحيح المقترح: {error.get('correction', '')}\n"
+                f"السبب: {error.get('reason', '')}"
+            )
+    else:
+        analyses.append("لم تُكتشف أخطاء لغوية محتملة.")
 
-            analyses.append("نتائج التدقيق اللغوي:")
+    analyses.append("\nالملاحظات الأكاديمية:")
 
-            if language_errors:
-                for error in language_errors:
-                    analyses.append(
-                        f"- النص الأصلي: {error.get('original', '')}\n"
-                        f"التصحيح المقترح: {error.get('correction', '')}\n"
-                        f"السبب: {error.get('reason', '')}"
-                    )
-            else:
-                analyses.append("لم تُكتشف أخطاء لغوية محتملة.")
+    if academic_notes:
+        for note in academic_notes:
+            if not isinstance(note, dict):
+                continue
 
-            analyses.append("\nالملاحظات الأكاديمية:")
+            analyses.append(
+                f"- {note.get('title', 'ملاحظة')}\n"
+                f"التوضيح: {note.get('description', '')}\n"
+                f"الاقتراح: {note.get('suggestion', '')}"
+            )
+    else:
+        analyses.append("لم تُسجل ملاحظات أكاديمية.")
 
-            if academic_notes:
-                for note in academic_notes:
-                    analyses.append(
-                        f"- {note.get('title', 'ملاحظة')}\n"
-                        f"التوضيح: {note.get('description', '')}\n"
-                        f"الاقتراح: {note.get('suggestion', '')}"
-                    )
-            else:
-                analyses.append("لم تُسجل ملاحظات أكاديمية.")
+    analyses.append("\nملاحظات عامة:")
 
-            analyses.append("\nملاحظات عامة:")
+    if general_notes:
+        for note in general_notes:
+            analyses.append(f"- {note}")
+    else:
+        analyses.append("لا توجد ملاحظات عامة.")
 
-            if general_notes:
-                for note in general_notes:
-                    analyses.append(f"- {note}")
-            else:
-                analyses.append("لا توجد ملاحظات عامة.")
+    # توضيح أن النتيجة جزئية إذا تعذر تحليل بعض الأجزاء.
+    if gemini_result.get("partial_success"):
+        failed = gemini_result.get("failed_chunks") or []
 
-            print("اكتمل تحليل Gemini بنجاح.", flush=True)
+        if failed:
+            failed_text = ", ".join(map(str, failed))
+        else:
+            failed_text = "غير محددة"
 
-            return "\n".join(analyses)
-
-        print(
-            "تعذر تحليل Gemini، سيتم الانتقال إلى Ollama.",
-            flush=True
+        analyses.append(
+            "\nتنبيه: التحليل غير مكتمل. "
+            "تعذر تحليل الأجزاء: "
+            f"{failed_text}"
         )
 
-    except Exception as error:
-        print(
-            f"حدث خطأ في Gemini: {error}. سيتم الانتقال إلى Ollama.",
-            flush=True
+        analyses.append(
+            "النتائج أعلاه تخص الأجزاء التي نجح Gemini في تحليلها فقط."
         )
+
+    return "\n".join(analyses)
+
+
+def _analyze_with_ollama(text):
+    """استخدام Ollama كخيار احتياطي عند تعذر Gemini."""
 
     chunks = split_text(text)
+
+    if not chunks:
+        return (
+            "تعذر تقسيم النص للتحليل. "
+            "يمكن الاستفادة من نتائج التدقيق الأخرى."
+        )
 
     analyses = []
     failed_chunks = []
 
     for number, chunk in enumerate(chunks, start=1):
         print(
-            f"بدء تحليل الجزء {number} من {len(chunks)}...",
+            f"بدء تحليل الجزء {number} من {len(chunks)} باستخدام Ollama...",
             flush=True
         )
 
@@ -225,24 +231,101 @@ def analyze_content(paragraphs):
 
         except Exception as error:
             print(
-                f"تعذر تحليل الجزء {number}: {error}",
+                f"تعذر تحليل الجزء {number} باستخدام Ollama: {error}",
                 flush=True
             )
             failed_chunks.append(number)
 
     if not analyses:
         return (
-            "تعذر إجراء تحليل المحتوى حاليًا. "
-            "يمكن الاستفادة من نتائج التدقيق الأخرى."
+            "تعذر إجراء تحليل المحتوى باستخدام Gemini أو Ollama. "
+            "يمكن الاستفادة من نتائج التدقيق الأخرى. "
+            "تحققي من إعدادات Gemini، ومن تشغيل Ollama وإمكانية الوصول إليه "
+            "من بيئة الخادم."
         )
 
     final_result = "\n\n".join(analyses)
 
     if failed_chunks:
         final_result += (
-            "\n\nتنبيه: التحليل غير مكتمل. "
+            "\n\nتنبيه: تحليل Ollama غير مكتمل. "
             "تعذر تحليل الأجزاء: "
             + ", ".join(map(str, failed_chunks))
         )
 
     return final_result
+
+
+def analyze_content(paragraphs):
+    """تحليل المحتوى الأكاديمي لنص مستند Word باستخدام Gemini أولاً."""
+
+    text = "\n".join(
+        paragraph.strip()
+        for paragraph in paragraphs
+        if paragraph and paragraph.strip()
+    )
+
+    if not text:
+        return "لم يتم العثور على نص قابل للتحليل."
+
+    if len(text) < MIN_TEXT_LENGTH:
+        return (
+            "النص قصير جدًا لإجراء تحليل أكاديمي موثوق. "
+            "يرجى توفير نص أطول لتحليل وضوح الأفكار وترابطها والتكرار."
+        )
+
+    print("بدء تحليل المحتوى باستخدام Gemini...", flush=True)
+    print(
+        "عدد أحرف النص المرسل إلى Gemini:",
+        len(text),
+        flush=True
+    )
+
+    try:
+        gemini_result = analyze_project(text)
+
+        if not isinstance(gemini_result, dict):
+            raise TypeError(
+                "أعاد gemini_checker نتيجة غير صالحة؛ المتوقع قاموس."
+            )
+
+        # قبول النجاح الكامل أو الجزئي والاحتفاظ بالنتائج.
+        if (
+            gemini_result.get("success")
+            or gemini_result.get("partial_success")
+        ):
+            if gemini_result.get("success"):
+                print(
+                    "اكتمل تحليل Gemini بنجاح.",
+                    flush=True
+                )
+            else:
+                print(
+                    "اكتمل تحليل Gemini جزئياً مع وجود أجزاء متعذرة.",
+                    flush=True
+                )
+
+            return _format_gemini_result(gemini_result)
+
+        print(
+            "لم يكتمل تحليل Gemini. "
+            "سيتم تجربة Ollama كخيار احتياطي.",
+            flush=True
+        )
+
+        print(
+            "سبب تعذر Gemini:",
+            gemini_result.get("message", "سبب غير محدد"),
+            flush=True
+        )
+
+    except Exception as error:
+        print(
+            f"حدث خطأ أثناء تحليل Gemini: "
+            f"{type(error).__name__}: {error}. "
+            "سيتم تجربة Ollama كخيار احتياطي.",
+            flush=True
+        )
+
+    # الانتقال إلى Ollama فقط عند عدم وجود نتيجة كاملة أو جزئية من Gemini.
+    return _analyze_with_ollama(text)

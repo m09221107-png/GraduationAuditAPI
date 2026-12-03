@@ -291,16 +291,40 @@ def calculate_compliance_percentage(rules, results):
 
 def get_word_page_numbers(file_path, paragraph_texts):
     """
-    استخراج أرقام صفحات تقريبية من DOCX باستخدام XML.
-    يعتمد على lastRenderedPageBreak وفواصل الصفحات والمقاطع،
-    مع الحفاظ على ترتيب الفقرات المباشرة واستبعاد فقرات الجداول.
+    استخراج أرقام صفحات تقريبية من DOCX باستخدام علامات الصفحات
+    وفواصل الأقسام، مع الاحتفاظ بفهرسة فقرات python-docx التي تبدأ من الصفر.
     """
     import zipfile
     import xml.etree.ElementTree as ET
 
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-
     page_numbers = {}
+
+    def get_paragraph_break_positions(paragraph_element):
+        """جمع مواضع فواصل الصفحات مع إزالة العلامات المكررة."""
+        positions = set()
+        text_length = 0
+        page_break_before = False
+
+        paragraph_properties = paragraph_element.find(W + "pPr")
+
+        if paragraph_properties is not None:
+            page_break_before = (
+                paragraph_properties.find(W + "pageBreakBefore") is not None
+            )
+
+        for element in paragraph_element.iter():
+            if element.tag == W + "t":
+                text_length += len(element.text or "")
+
+            elif element.tag == W + "lastRenderedPageBreak":
+                positions.add(text_length)
+
+            elif element.tag == W + "br":
+                if element.get(W + "type") == "page":
+                    positions.add(text_length)
+
+        return positions, page_break_before
 
     try:
         with zipfile.ZipFile(file_path, "r") as docx:
@@ -317,84 +341,73 @@ def get_word_page_numbers(file_path, paragraph_texts):
             for child in list(body):
                 kind = child.tag.split("}")[-1]
 
-                # لا تدخل فقرات الجداول ضمن ترقيم الفقرات المباشرة.
+                # معالجة علامات الصفحات داخل الجداول.
                 if kind == "tbl":
-                    table_paragraphs = child.findall(".//" + W + "p")
-
-                    # تقدير امتداد الجداول الكبيرة.
-                    if len(table_paragraphs) > 20:
-                        page += 1
-                        print(
-                            f"تم تقدير صفحة إضافية لجدول "
-                            f"يحتوي على {len(table_paragraphs)} فقرة.",
-                            flush=True
+                    for table_paragraph in child.findall(".//" + W + "p"):
+                        break_positions, page_break_before = (
+                            get_paragraph_break_positions(table_paragraph)
                         )
+
+                        if page_break_before:
+                            page += 1
+
+                        leading_breaks = sum(
+                            1 for position in break_positions if position == 0
+                        )
+
+                        internal_breaks = sum(
+                            1 for position in break_positions if position > 0
+                        )
+
+                        page += leading_breaks + internal_breaks
 
                     continue
 
                 if kind != "p":
                     continue
 
-                direct_index += 1
+                if direct_index >= len(paragraph_texts):
+                    break
 
-                paragraph_text = (
-                    paragraph_texts[direct_index - 1]
-                    if direct_index <= len(paragraph_texts)
-                    else ""
+                break_positions, page_break_before = (
+                    get_paragraph_break_positions(child)
                 )
 
-                break_positions = []
-                explicit_page_breaks = 0
-                text_length = 0
+                if page_break_before:
+                    page += 1
 
-                for element in child.iter():
-                    if element.tag == W + "t":
-                        text_length += len(element.text or "")
-
-                    elif element.tag == W + "lastRenderedPageBreak":
-                        break_positions.append(text_length)
-
-                    elif element.tag == W + "br":
-                        break_type = element.get(W + "type")
-                        if break_type == "page":
-                            explicit_page_breaks += 1
-
-                # منع احتساب علامة مكررة بعد فاصل المقطع.
-                if previous_section_break and break_positions:
-                    if break_positions[0] == 0:
-                        break_positions.pop(0)
+                # منع احتساب بداية صفحة مكررة بعد فاصل القسم.
+                if previous_section_break and 0 in break_positions:
+                    break_positions.discard(0)
 
                 leading_breaks = sum(
-                    1 for position in break_positions
-                    if position == 0
+                    1 for position in break_positions if position == 0
                 )
 
                 page += leading_breaks
 
-                # حفظ رقم الصفحة حتى للفقرات الفارغة،
-                # للحفاظ على تطابق الفهرس مع python-docx.
-                if direct_index <= len(paragraph_texts):
-                    page_numbers[direct_index] = page
+                # الفهرسة تبدأ من الصفر.
+                page_numbers[direct_index] = page
+                direct_index += 1
 
                 internal_breaks = sum(
-                    1 for position in break_positions
-                    if position > 0
+                    1 for position in break_positions if position > 0
                 )
 
-                page += internal_breaks + explicit_page_breaks
+                page += internal_breaks
 
-                section_properties = child.find(
-                    "w:pPr/w:sectPr",
-                    {"w": W[1:-1]}
+                paragraph_properties = child.find(W + "pPr")
+
+                section_properties = (
+                    paragraph_properties.find(W + "sectPr")
+                    if paragraph_properties is not None
+                    else None
                 )
 
                 previous_section_break = False
 
                 if section_properties is not None:
-                    section_type = section_properties.find(
-                        "w:type",
-                        {"w": W[1:-1]}
-                    )
+                    section_type = section_properties.find(W + "type")
 
                     section_value = (
                         section_type.get(W + "val")
@@ -402,11 +415,27 @@ def get_word_page_numbers(file_path, paragraph_texts):
                         else "nextPage"
                     )
 
-                    if section_value in (
-                        "nextPage", "oddPage", "evenPage"
-                    ):
+                    if section_value == "nextPage":
                         page += 1
                         previous_section_break = True
+
+                    elif section_value == "oddPage":
+                        page += 1
+
+                        if page % 2 == 0:
+                            page += 1
+
+                        previous_section_break = True
+
+                    elif section_value == "evenPage":
+                        page += 1
+
+                        if page % 2 == 1:
+                            page += 1
+
+                        previous_section_break = True
+
+                    # continuous و nextColumn لا يبدآن صفحة جديدة بالضرورة.
 
             print(
                 f"تم تحديد صفحات {len(page_numbers)} فقرة "
@@ -422,7 +451,53 @@ def get_word_page_numbers(file_path, paragraph_texts):
             repr(exc),
             flush=True
         )
+
         return {}
+def get_section_start_paragraphs(document):
+    """
+    تحديد أول فقرة في كل قسم تلقائيًا من فواصل الأقسام في XML.
+    الفهارس تبدأ من الصفر ومتوافقة مع document.paragraphs.
+    """
+    from docx.oxml.ns import qn
+
+    paragraph_count = len(document.paragraphs)
+    section_count = len(document.sections)
+
+    if paragraph_count == 0 or section_count == 0:
+        return []
+
+    section_starts = [0]
+    paragraph_index = 0
+
+    for element in document.element.body.iterchildren():
+
+        if element.tag != qn("w:p"):
+            continue
+
+        paragraph_properties = element.find(qn("w:pPr"))
+
+        section_properties = (
+            paragraph_properties.find(qn("w:sectPr"))
+            if paragraph_properties is not None
+            else None
+        )
+
+        if section_properties is not None:
+            next_section_start = paragraph_index + 1
+
+            if (
+                next_section_start < paragraph_count
+                and next_section_start not in section_starts
+            ):
+                section_starts.append(next_section_start)
+
+        paragraph_index += 1
+
+    # احتياط للأقسام التي لا يتوفر لها نص مستقل.
+    while len(section_starts) < section_count:
+        section_starts.append(section_starts[-1])
+
+    return section_starts[:section_count]
 
 
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
@@ -463,10 +538,31 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     for check_results in checks:
         results.extend(check_results)
 
+    # تحديد بداية كل قسم تلقائياً دون أرقام ثابتة
+    section_start_paragraphs = get_section_start_paragraphs(document)
+
+    # ربط نتائج التدقيق بأرقام الصفحات التقديرية
     for result in results:
         paragraph_index = result.get("paragraph")
+
         if paragraph_index is not None:
             result["filePage"] = page_numbers.get(int(paragraph_index))
+
+        elif result.get("check") == "margins":
+            import re
+
+            match = re.search(
+                r"القسم\s+(\d+)",
+                result.get("message", "")
+            )
+
+            if match:
+                section_number = int(match.group(1))
+                section_index = section_number - 1
+
+                if 0 <= section_index < len(section_start_paragraphs):
+                    start_index = section_start_paragraphs[section_index]
+                    result["filePage"] = page_numbers.get(start_index)
 
     compliance = calculate_compliance_percentage(rules, results)
     results = [item for item in results if not item.get("_complianceOnly")]
@@ -686,4 +782,25 @@ def chatbot_reply(
         raise HTTPException(
             status_code=500,
             detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى."
+        )
+if __name__ == "__main__":
+    from docx import Document
+
+    test_file = r"C:\Users\الخليج للحاسبات\Desktop\موقع تدقيق.docx"
+
+    doc = Document(test_file)
+    paragraphs = [p.text for p in doc.paragraphs]
+
+    pages = get_word_page_numbers(test_file, paragraphs)
+
+    print("\n--- اختبار صفحات بداية الأقسام ---")
+
+    for section_index, start_index in enumerate([0, 15, 42]):
+        if section_index >= len(doc.sections):
+            break
+
+        print(
+            f"القسم {section_index + 1}: "
+            f"الفقرة {start_index}، "
+            f"الصفحة التقديرية: {pages.get(start_index)}"
         )
