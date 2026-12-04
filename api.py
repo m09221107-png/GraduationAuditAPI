@@ -30,7 +30,7 @@ from audit_engine import (
     run_font_color_checks,
     run_page_numbering_checks,
 )
-from project_structure import check_project_structure
+
 from ai_content_checker import analyze_content
 
 class ChatbotRequest(BaseModel):
@@ -523,7 +523,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
                 "actualValue": total_pages,
             })
 
-    results.extend(check_project_structure(document))
+    
 
     checks = [
         run_font_size_checks(document, rules),
