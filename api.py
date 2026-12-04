@@ -30,11 +30,8 @@ from audit_engine import (
     run_font_color_checks,
     run_page_numbering_checks,
 )
-
-from ai_content_checker import (
-    analyze_content,
-    analyze_components
-)
+from project_structure import check_project_structure
+from ai_content_checker import analyze_content, analyze_components
 
 class ChatbotRequest(BaseModel):
     message: str
@@ -503,6 +500,7 @@ def get_section_start_paragraphs(document):
     return section_starts[:section_count]
 
 
+
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     document = load_docx(file_path)
     paragraph_count = get_paragraph_count(document)
@@ -512,8 +510,13 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     rules = get_active_rules(db, "final_report")
     results = []
 
+    # ========================================================
+    # التحقق من عدد صفحات المشروع
+    # ========================================================
+
     if page_numbers:
         total_pages = max(page_numbers.values())
+
         if total_pages < 50 or total_pages > 100:
             results.append({
                 "type": "عدد صفحات المشروع",
@@ -521,12 +524,17 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
                 "checkType": "page_count",
                 "status": "review",
                 "message": (
-                    f"عدد صفحات المشروع {total_pages} صفحة؛ يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
+                    f"عدد صفحات المشروع {total_pages} صفحة؛ "
+                    "يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
                 ),
                 "actualValue": total_pages,
             })
 
-    
+    # ========================================================
+    # فحوصات بنية المشروع والتنسيق
+    # ========================================================
+
+    results.extend(check_project_structure(document))
 
     checks = [
         run_font_size_checks(document, rules),
@@ -541,15 +549,23 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     for check_results in checks:
         results.extend(check_results)
 
-    # تحديد بداية كل قسم تلقائياً دون أرقام ثابتة
+    # ========================================================
+    # تحديد بداية الأقسام تلقائيًا
+    # ========================================================
+
     section_start_paragraphs = get_section_start_paragraphs(document)
 
+    # ========================================================
     # ربط نتائج التدقيق بأرقام الصفحات التقديرية
+    # ========================================================
+
     for result in results:
         paragraph_index = result.get("paragraph")
 
         if paragraph_index is not None:
-            result["filePage"] = page_numbers.get(int(paragraph_index))
+            result["filePage"] = page_numbers.get(
+                int(paragraph_index)
+            )
 
         elif result.get("check") == "margins":
             import re
@@ -565,42 +581,70 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
                 if 0 <= section_index < len(section_start_paragraphs):
                     start_index = section_start_paragraphs[section_index]
-                    result["filePage"] = page_numbers.get(start_index)
 
-    compliance = calculate_compliance_percentage(rules, results)
-    results = [item for item in results if not item.get("_complianceOnly")]
+                    result["filePage"] = page_numbers.get(
+                        start_index
+                    )
 
+    # ========================================================
+    # حساب الالتزام بمعايير التنسيق فقط
+    # ========================================================
 
-    # تحليل المحتوى الأكاديمي واللغوي
+    compliance = calculate_compliance_percentage(
+        rules,
+        results
+    )
+
+    results = [
+        item
+        for item in results
+        if not item.get("_complianceOnly")
+    ]
+
+    # ========================================================
+    # تحليل المحتوى الأكاديمي واللغوي بواسطة Gemini
+    # ========================================================
+
     content_analysis = None
     content_analysis_error = None
 
     try:
         content_analysis = analyze_content(paragraph_texts)
+
     except Exception as exc:
         content_analysis_error = str(exc)
 
-    # التحقق المستقل من مكونات المشروع الخمسة عشر
+        print(
+            "خطأ تحليل المحتوى:",
+            repr(exc),
+            flush=True
+        )
+
+    # ========================================================
+    # فحص مكونات المشروع بواسطة Gemini بشكل مستقل
+    # ========================================================
+
     components_analysis = None
     components_analysis_error = None
 
     try:
-        components_analysis = analyze_components(paragraph_texts)
-
-        if not components_analysis.get("success"):
-            components_analysis_error = components_analysis.get(
-                "message",
-                "تعذر التحقق من مكونات المشروع."
-            )
+        (
+            components_analysis,
+            components_analysis_error
+        ) = analyze_components(paragraph_texts)
 
     except Exception as exc:
         components_analysis_error = str(exc)
 
         print(
-            "حدث خطأ أثناء التحقق من مكونات المشروع:",
+            "خطأ فحص مكونات المشروع:",
             repr(exc),
             flush=True
         )
+
+    # ========================================================
+    # حفظ تقرير التدقيق في Firestore
+    # ========================================================
 
     audit_ref = db.collection("audits").document()
     created_at = datetime.now(timezone.utc)
@@ -611,35 +655,50 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "filename": filename,
         "documentType": "final_report",
         "paragraphCount": paragraph_count,
+
+        # نتائج التنسيق والبنية
         "results": results,
         "compliance": compliance,
         "issueCount": len(results),
+
+        # تحليل المحتوى الأكاديمي واللغوي
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
+
+        # فحص مكونات المشروع المستقل
         "componentsAnalysis": components_analysis,
         "componentsAnalysisError": components_analysis_error,
+
         "status": "completed",
         "createdAt": created_at,
     }
 
     audit_ref.set(audit_data)
 
-
-
+    # ========================================================
     # إنشاء إشعار داخل الموقع
+    # ========================================================
+
     notification_ref = db.collection("notifications").document()
+
     notification_ref.set({
         "uid": uid,
         "userId": uid,
         "title": "اكتمل تدقيق ملفك",
-        "message": f"اكتمل تدقيق الملف {filename}، ويمكنك الآن الاطلاع على النتائج.",
+        "message": (
+            f"اكتمل تدقيق الملف {filename}، "
+            "ويمكنك الآن الاطلاع على النتائج."
+        ),
         "type": "audit",
         "isRead": False,
         "auditId": audit_ref.id,
         "createdAt": created_at,
     })
 
+    # ========================================================
     # إرسال رسالة إلى البريد الإلكتروني للطالب
+    # ========================================================
+
     student_email = profile.get("email")
 
     if student_email:
@@ -648,9 +707,22 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
             filename,
             audit_ref.id
         )
-        print("حالة إرسال البريد:", email_sent, flush=True)
+
+        print(
+            "حالة إرسال البريد:",
+            email_sent,
+            flush=True
+        )
+
     else:
-        print("لم يتم العثور على بريد الطالب في Firebase.", flush=True)
+        print(
+            "لم يتم العثور على بريد الطالب في Firebase.",
+            flush=True
+        )
+
+    # ========================================================
+    # إرجاع نتيجة عملية التدقيق
+    # ========================================================
 
     return {
         "success": True,
@@ -660,6 +732,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
+        "componentsAnalysisError": components_analysis_error,
     }
 
 

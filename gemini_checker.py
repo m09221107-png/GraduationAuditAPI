@@ -1,4 +1,3 @@
-
 import os
 import json
 import time
@@ -11,7 +10,10 @@ from google import genai
 from google.genai import types
 
 
-# أسماء النماذج الحالية دون تغيير
+# ============================================================
+# إعدادات Gemini
+# ============================================================
+
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite"
@@ -19,7 +21,6 @@ GEMINI_MODELS = [
 
 GEMINI_TIMEOUT = 120000
 
-# محاولتان لكل نموذج، ثم الانتقال تلقائياً للنموذج الآخر
 MAX_RETRIES_PER_MODEL = 2
 
 RETRY_DELAYS = [8, 18]
@@ -30,6 +31,133 @@ FINAL_RETRY_DELAY = 30
 
 CHUNK_SIZE = 5000
 
+
+# ============================================================
+# مكونات المشروع وفق دليل الكلية
+# ============================================================
+
+PROJECT_COMPONENTS = [
+    {
+        "id": "title_page",
+        "name": "صفحة العنوان",
+        "required": True,
+        "instruction": "تحقق من وجود صفحة عنوان المشروع."
+    },
+    {
+        "id": "quran_page",
+        "name": "صفحة الآية القرآنية",
+        "required": True,
+        "instruction": "تحقق من وجود صفحة تتضمن آية قرآنية."
+    },
+    {
+        "id": "department_approval",
+        "name": "صفحة الاعتماد من القسم",
+        "required": True,
+        "instruction": "تحقق من وجود صفحة الاعتماد من القسم."
+    },
+    {
+        
+"id": "abstracts",
+"name": "الملخص باللغتين العربية والإنجليزية",
+"required": True,
+"instruction": (
+    "تحقق من وجود ملخص باللغة العربية وملخص باللغة الإنجليزية داخل المشروع. "
+    "إذا وجدت الملخصين معًا، فاجعل الحالة 'موجود' حتى لو لم يكن كل منهما في صفحة مستقلة. "
+    "إذا وجدت ملخصًا واحدًا فقط، فاجعل الحالة 'غير موجود'. "
+    "إذا تعذر التأكد من وجود أحد الملخصين، فاجعل الحالة 'غير مؤكد'. "
+    "شرط استقلال كل ملخص في صفحة منفصلة لا يحدد حالة وجود المكوّن، "
+    "بل يجب ذكر عدم تحقق هذا الشرط في حقل note فقط. "
+    "إذا كان الملخصان موجودين دون أن يكون كل منهما في صفحة مستقلة، "
+    "استخدم الملاحظة التالية: "
+    "'الملخصان موجودان، لكن يجب تخصيص صفحة مستقلة لكل ملخص وفق دليل الكلية.' "
+    "اذكر في evidence وجود الملخص العربي والملخص الإنجليزي، "
+    "ولا تصنفهما على أنهما غير موجودين بسبب عدم استقلال الصفحتين."
+)
+
+    },
+    {
+        "id": "dedication",
+        "name": "صفحة الإهداء",
+        "required": True,
+        "instruction": "تحقق من وجود صفحة الإهداء."
+    },
+    {
+        "id": "acknowledgements",
+        "name": "صفحة شكر وتقدير",
+        "required": True,
+        "instruction": "تحقق من وجود صفحة الشكر والتقدير."
+    },
+    {
+        "id": "table_of_contents",
+        "name": "قائمة المحتويات (الفهرس)",
+        "required": True,
+        "instruction": "تحقق من وجود قائمة المحتويات أو الفهرس."
+    },
+    {
+        "id": "tables_list",
+        "name": "قائمة الجداول",
+        "required": False,
+        "instruction": "تحقق من وجود قائمة الجداول إن وجدت جداول."
+    },
+    {
+        "id": "figures_list",
+        "name": "قائمة الرسومات والأشكال",
+        "required": False,
+        "instruction": "تحقق من وجود قائمة الرسومات والأشكال إن وجدت."
+    },
+    {
+        "id": "abbreviations_list",
+        "name": "قائمة المختصرات المستعملة",
+        "required": False,
+        "instruction": "تحقق من وجود قائمة المختصرات إن وجدت."
+    },
+    {
+        "id": "symbols_list",
+        "name": "قائمة الرموز",
+        "required": False,
+        "instruction": "تحقق من وجود قائمة الرموز إن وجدت."
+    },
+    {
+        "id": "project_chapters",
+        "name": "فصول المشروع",
+        "required": True,
+        "instruction": (
+            "تحقق من وجود فصول المشروع، وأن يبدأ بفصل المقدمة."
+        )
+    },
+    {
+        "id": "conclusion_recommendations",
+        "name": "الخاتمة والاستنتاجات والتوصيات",
+        "required": True,
+        "instruction": (
+            "تحقق من وجود الخاتمة والاستنتاجات والتوصيات."
+        )
+    },
+    {
+        "id": "references",
+        "name": "قائمة المراجع",
+        "required": True,
+        "instruction": "تحقق من وجود قائمة المراجع."
+    },
+    {
+        "id": "appendices",
+        "name": "الملاحق",
+        "required": False,
+        "instruction": "تحقق من وجود الملاحق إن وجدت."
+    }
+]
+
+VALID_COMPONENT_STATUSES = {
+    "موجود",
+    "غير موجود",
+    "غير مؤكد",
+    "غير مطلوب"
+}
+
+
+# ============================================================
+# النتائج الافتراضية
+# ============================================================
 
 def _empty_result(message):
     return {
@@ -43,13 +171,36 @@ def _empty_result(message):
     }
 
 
+def _empty_components_result(message):
+    return {
+        "success": False,
+        "message": message,
+        "components": [],
+        "summary": {
+            "total": len(PROJECT_COMPONENTS),
+            "present": 0,
+            "missing": 0,
+            "uncertain": 0,
+            "not_required": 0
+        }
+    }
+
+
+# ============================================================
+# التعرف على أخطاء Gemini المؤقتة
+# ============================================================
+
 def _is_temporary_error(error):
-    """التعرف على أخطاء الاتصال والضغط المؤقت."""
 
     message = str(error).lower()
 
     temporary_codes = [
-        "408", "429", "500", "502", "503", "504"
+        "408",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504"
     ]
 
     temporary_words = [
@@ -80,8 +231,11 @@ def _is_temporary_error(error):
     return False
 
 
+# ============================================================
+# قراءة استجابة التحليل الأكاديمي
+# ============================================================
+
 def _parse_json_response(response_text):
-    """تنظيف استجابة Gemini وتحويلها إلى JSON."""
 
     if not response_text:
         raise ValueError("استجابة Gemini فارغة.")
@@ -89,6 +243,7 @@ def _parse_json_response(response_text):
     result_text = response_text.strip()
 
     if result_text.startswith("```"):
+
         result_text = re.sub(
             r"^```(?:json)?\s*",
             "",
@@ -103,25 +258,44 @@ def _parse_json_response(response_text):
         ).strip()
 
     try:
+
         result = json.loads(result_text)
 
     except json.JSONDecodeError:
+
         start = result_text.find("{")
         end = result_text.rfind("}")
 
         if start == -1 or end == -1 or end <= start:
+
             raise ValueError(
                 "لم يتم العثور على JSON صالح في استجابة Gemini."
             )
 
-        result = json.loads(result_text[start:end + 1])
+        result = json.loads(
+            result_text[start:end + 1]
+        )
 
     if not isinstance(result, dict):
-        raise ValueError("نتيجة Gemini ليست كائن JSON.")
 
-    language_errors = result.get("language_errors", [])
-    academic_notes = result.get("academic_notes", [])
-    general_notes = result.get("general_notes", [])
+        raise ValueError(
+            "نتيجة Gemini ليست كائن JSON."
+        )
+
+    language_errors = result.get(
+        "language_errors",
+        []
+    )
+
+    academic_notes = result.get(
+        "academic_notes",
+        []
+    )
+
+    general_notes = result.get(
+        "general_notes",
+        []
+    )
 
     if not isinstance(language_errors, list):
         raise ValueError("تنسيق الأخطاء اللغوية غير صحيح.")
@@ -132,13 +306,22 @@ def _parse_json_response(response_text):
     if not isinstance(general_notes, list):
         raise ValueError("تنسيق الملاحظات العامة غير صحيح.")
 
-    if not all(isinstance(item, dict) for item in language_errors):
+    if not all(
+        isinstance(item, dict)
+        for item in language_errors
+    ):
         raise ValueError("بعض الأخطاء اللغوية غير صحيحة.")
 
-    if not all(isinstance(item, dict) for item in academic_notes):
+    if not all(
+        isinstance(item, dict)
+        for item in academic_notes
+    ):
         raise ValueError("بعض الملاحظات الأكاديمية غير صحيحة.")
 
-    if not all(isinstance(item, str) for item in general_notes):
+    if not all(
+        isinstance(item, str)
+        for item in general_notes
+    ):
         raise ValueError("بعض الملاحظات العامة غير صحيحة.")
 
     return {
@@ -148,26 +331,42 @@ def _parse_json_response(response_text):
     }
 
 
-def split_text_into_chunks(text, chunk_size=CHUNK_SIZE):
-    """تقسيم النص مع المحافظة على الفقرات قدر الإمكان."""
+# ============================================================
+# تقسيم النص إلى أجزاء
+# ============================================================
+
+def split_text_into_chunks(
+    text,
+    chunk_size=CHUNK_SIZE
+):
 
     paragraphs = text.splitlines()
 
     chunks = []
+
     current_chunk = ""
 
     for paragraph in paragraphs:
+
         paragraph = paragraph.strip()
 
         if not paragraph:
             continue
 
         if len(paragraph) > chunk_size:
+
             if current_chunk:
+
                 chunks.append(current_chunk)
+
                 current_chunk = ""
 
-            for start in range(0, len(paragraph), chunk_size):
+            for start in range(
+                0,
+                len(paragraph),
+                chunk_size
+            ):
+
                 chunks.append(
                     paragraph[start:start + chunk_size]
                 )
@@ -176,12 +375,16 @@ def split_text_into_chunks(text, chunk_size=CHUNK_SIZE):
 
         candidate = (
             current_chunk + "\n" + paragraph
-            if current_chunk else paragraph
+            if current_chunk
+            else paragraph
         )
 
         if len(candidate) <= chunk_size:
+
             current_chunk = candidate
+
         else:
+
             if current_chunk:
                 chunks.append(current_chunk)
 
@@ -193,13 +396,22 @@ def split_text_into_chunks(text, chunk_size=CHUNK_SIZE):
     return chunks
 
 
+# ============================================================
+# بناء تعليمات التحليل الأكاديمي
+# ============================================================
 
-def _build_prompt(chunk, chunk_index, total_chunks):
+def _build_prompt(
+    chunk,
+    chunk_index,
+    total_chunks
+):
 
     is_first_chunk = chunk_index == 1
+
     is_last_chunk = chunk_index == total_chunks
 
     if is_last_chunk:
+
         chunk_position = (
             "هذا هو الجزء الأخير من المشروع. "
             "يمكنك تقييم نهاية المشروع، لكن لا تفترض أن النص ناقص "
@@ -207,14 +419,16 @@ def _build_prompt(chunk, chunk_index, total_chunks):
             "لا تسجل انقطاع النص إلا إذا كان هناك دليل واضح "
             "على أن المشروع انتهى فعلاً وسط جملة أو فكرة غير مكتملة."
         )
+
     else:
+
         chunk_position = (
             "هذا ليس الجزء الأخير من المشروع. "
             "توجد أجزاء أخرى بعده، وقد تكون تكملة أي جملة أو عنوان "
-            "أو فكرة تظهر في نهاية هذا الجزء موجودة في الجزء التالي. "
+            "أو فكرة في الجزء التالي. "
             "ممنوع اعتبار نهاية هذا الجزء نهاية للمشروع. "
             "ممنوع تسجيل ملاحظة انقطاع النص أو عدم اكتمال الفكرة "
-            "بسبب أن النص توقف عند نهاية هذه القطعة."
+            "بسبب توقف النص عند حد هذا الجزء."
         )
 
     return f"""
@@ -235,12 +449,12 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 
 - نهاية الجزء الحالي قد تكون مجرد حد تقني ناتج عن تقسيم الملف.
 - لا تعتبر توقف النص عند نهاية الجزء دليلاً على نقص المحتوى.
-- لا تعتبر عنواناً مثل "مشكلة المشروع:" غير مكتمل لمجرد ظهوره في نهاية الجزء.
-- لا تسجل ملاحظة مثل "انقطاع النص في نهاية الجزء" أو
-  "عدم اكتمال الفقرة في نهاية النص" بسبب حدود التقسيم.
-- لا تستنتج غياب تكملة الفكرة من الجزء الحالي؛ فقد تكون في الجزء التالي.
+- لا تعتبر عنواناً مثل "مشكلة المشروع:" غير مكتمل لمجرد ظهوره قرب نهاية الجزء.
+- لا تسجل ملاحظة مثل "انقطاع النص في نهاية الجزء".
+- لا تسجل ملاحظة "عدم اكتمال الفقرة في نهاية النص" بسبب حدود التقسيم.
+- لا تستنتج غياب تكملة الفكرة من الجزء الحالي.
 - لا تحكم على اكتمال المشروع أو الفصل من جزء منفرد.
-- قيّم فقط المعلومات والعبارات التي يظهر عليها دليل واضح داخل النص.
+- قيّم المعلومات والعبارات التي يظهر عليها دليل واضح داخل النص.
 - لا تخترع تكملة للنص ولا تفترض وجود مشكلة غير مثبتة.
 
 راجع النص المرفق بدقة، ولا تقدم إلا الملاحظات التي يوجد عليها دليل واضح.
@@ -326,16 +540,146 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 """
 
 
+# ============================================================
+# تصفية ملاحظات انقطاع النص الناتجة عن التقسيم
+# ============================================================
+
+def _is_chunk_boundary_note(note):
+
+    if not isinstance(note, dict):
+        return False
+
+    text = " ".join([
+        str(note.get("title", "")),
+        str(note.get("description", "")),
+        str(note.get("suggestion", ""))
+    ]).lower()
+
+    boundary_phrases = [
+        "انقطاع النص",
+        "انقطاع في النص",
+        "نهاية الجزء",
+        "نهاية هذا الجزء",
+        "نهاية القطعة",
+        "حدود التقسيم",
+        "بسبب التقسيم",
+        "توقف النص",
+        "توقف عند نهاية",
+        "عدم اكتمال الفقرة في نهاية",
+        "عدم اكتمال النص في نهاية",
+        "انتهى النص عند",
+        "النص مقطوع عند"
+    ]
+
+    return any(
+        phrase in text
+        for phrase in boundary_phrases
+    )
+
+
+# ============================================================
+# تجميع النتائج وإزالة التكرار
+# ============================================================
+
+def _remove_duplicates(
+    results_by_chunk,
+    total_chunks
+):
+
+    all_language_errors = []
+
+    all_academic_notes = []
+
+    all_general_notes = []
+
+    for index in range(
+        1,
+        total_chunks + 1
+    ):
+
+        result = results_by_chunk.get(index)
+
+        if not result:
+            continue
+
+        all_language_errors.extend(
+            result["language_errors"]
+        )
+
+        chunk_notes = result["academic_notes"]
+
+        # لا نأخذ ملاحظات انقطاع النص من الأجزاء الوسيطة.
+        # نحتفظ بتقييم الجزء الأخير لأنه نهاية المشروع فعلاً.
+
+        if index < total_chunks:
+
+            chunk_notes = [
+                note
+                for note in chunk_notes
+                if not _is_chunk_boundary_note(note)
+            ]
+
+        all_academic_notes.extend(chunk_notes)
+
+        all_general_notes.extend(
+            result["general_notes"]
+        )
+
+    unique_language_errors = []
+
+    seen_language_errors = set()
+
+    for item in all_language_errors:
+
+        key = (
+            item.get("original", ""),
+            item.get("correction", "")
+        )
+
+        if key not in seen_language_errors:
+
+            seen_language_errors.add(key)
+
+            unique_language_errors.append(item)
+
+    unique_academic_notes = []
+
+    seen_academic_notes = set()
+
+    for item in all_academic_notes:
+
+        key = (
+            item.get("title", ""),
+            item.get("description", "")
+        )
+
+        if key not in seen_academic_notes:
+
+            seen_academic_notes.add(key)
+
+            unique_academic_notes.append(item)
+
+    unique_general_notes = list(
+        dict.fromkeys(all_general_notes)
+    )
+
+    return (
+        unique_language_errors,
+        unique_academic_notes,
+        unique_general_notes
+    )
+
+
+# ============================================================
+# تحليل جزء واحد باستخدام Gemini
+# ============================================================
+
 def _analyze_single_chunk(
     api_key,
     chunk,
     chunk_index,
     total_chunks
 ):
-    """
-    تحليل الجزء باستخدام النموذجين بالتتابع.
-    إذا فشل الأول ينتقل إلى الثاني.
-    """
 
     prompt = _build_prompt(
         chunk,
@@ -343,13 +687,14 @@ def _analyze_single_chunk(
         total_chunks
     )
 
-    # تغيير أولوية النماذج بين الأجزاء
-    # حتى لا يعتمد جميع الأجزاء على نموذج واحد.
-    model_order = GEMINI_MODELS[
-        (chunk_index - 1) % len(GEMINI_MODELS):
-    ] + GEMINI_MODELS[
-        :(chunk_index - 1) % len(GEMINI_MODELS)
-    ]
+    model_offset = (
+        chunk_index - 1
+    ) % len(GEMINI_MODELS)
+
+    model_order = (
+        GEMINI_MODELS[model_offset:]
+        + GEMINI_MODELS[:model_offset]
+    )
 
     last_error = None
 
@@ -364,6 +709,7 @@ def _analyze_single_chunk(
     )
 
     try:
+
         for model in model_order:
 
             print(
@@ -371,9 +717,12 @@ def _analyze_single_chunk(
                 flush=True
             )
 
-            for attempt in range(MAX_RETRIES_PER_MODEL):
+            for attempt in range(
+                MAX_RETRIES_PER_MODEL
+            ):
 
                 try:
+
                     print(
                         f"الجزء {chunk_index} - "
                         f"{model} - المحاولة {attempt + 1}.",
@@ -390,7 +739,9 @@ def _analyze_single_chunk(
                         )
                     )
 
-                    result = _parse_json_response(response.text)
+                    result = _parse_json_response(
+                        response.text
+                    )
 
                     print(
                         f"نجح تحليل الجزء {chunk_index} "
@@ -401,6 +752,7 @@ def _analyze_single_chunk(
                     return result
 
                 except Exception as error:
+
                     last_error = error
 
                     print(
@@ -410,11 +762,9 @@ def _analyze_single_chunk(
                         flush=True
                     )
 
-                    # الأخطاء غير المؤقتة لا تحتاج تكرار
                     if not _is_temporary_error(error):
                         break
 
-                    # انتهت محاولات هذا النموذج
                     if attempt == MAX_RETRIES_PER_MODEL - 1:
                         break
 
@@ -432,7 +782,8 @@ def _analyze_single_chunk(
                     time.sleep(wait_time)
 
             print(
-                f"الانتقال إلى النموذج التالي للجزء {chunk_index}.",
+                f"الانتقال إلى النموذج التالي "
+                f"للجزء {chunk_index}.",
                 flush=True
             )
 
@@ -442,11 +793,16 @@ def _analyze_single_chunk(
         )
 
     finally:
+
         try:
             client.close()
         except Exception:
             pass
 
+
+# ============================================================
+# عامل تحليل مستقل
+# ============================================================
 
 def _analyze_chunk_worker(
     api_key,
@@ -454,9 +810,9 @@ def _analyze_chunk_worker(
     chunk_index,
     total_chunks
 ):
-    """عامل مستقل لمعالجة جزء واحد دون إيقاف بقية الأجزاء."""
 
     try:
+
         result = _analyze_single_chunk(
             api_key,
             chunk,
@@ -467,6 +823,7 @@ def _analyze_chunk_worker(
         return chunk_index, result, None
 
     except Exception as error:
+
         print(
             f"تعذر تحليل الجزء {chunk_index}: {error}",
             flush=True
@@ -475,78 +832,14 @@ def _analyze_chunk_worker(
         return chunk_index, None, str(error)
 
 
-def _remove_duplicates(results_by_chunk, total_chunks):
-
-    all_language_errors = []
-    all_academic_notes = []
-    all_general_notes = []
-
-    for index in range(1, total_chunks + 1):
-
-        result = results_by_chunk.get(index)
-
-        if not result:
-            continue
-
-        all_language_errors.extend(
-            result["language_errors"]
-        )
-
-        all_academic_notes.extend(
-            result["academic_notes"]
-        )
-
-        all_general_notes.extend(
-            result["general_notes"]
-        )
-
-    unique_language_errors = []
-    seen_language_errors = set()
-
-    for item in all_language_errors:
-
-        key = (
-            item.get("original", ""),
-            item.get("correction", "")
-        )
-
-        if key not in seen_language_errors:
-            seen_language_errors.add(key)
-            unique_language_errors.append(item)
-
-    unique_academic_notes = []
-    seen_academic_notes = set()
-
-    for item in all_academic_notes:
-
-        key = (
-            item.get("title", ""),
-            item.get("description", "")
-        )
-
-        if key not in seen_academic_notes:
-            seen_academic_notes.add(key)
-            unique_academic_notes.append(item)
-
-    unique_general_notes = list(
-        dict.fromkeys(all_general_notes)
-    )
-
-    return (
-        unique_language_errors,
-        unique_academic_notes,
-        unique_general_notes
-    )
-
-
+# ============================================================
+# التحليل الأكاديمي الكامل
+# ============================================================
 
 def analyze_project(text):
-    """
-    تحليل المشروع باستخدام نموذجين من Gemini.
-    كل جزء لديه آلية إعادة محاولة وانتقال تلقائي.
-    """
 
     if not isinstance(text, str) or not text.strip():
+
         return _empty_result(
             "لا يوجد نص كافٍ للتحليل."
         )
@@ -554,6 +847,7 @@ def analyze_project(text):
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key or not api_key.strip():
+
         return _empty_result(
             "مفتاح Gemini API غير موجود في متغيرات البيئة."
         )
@@ -563,6 +857,7 @@ def analyze_project(text):
     chunks = split_text_into_chunks(text)
 
     if not chunks:
+
         return _empty_result(
             "تعذر تقسيم نص المشروع للتحليل."
         )
@@ -583,16 +878,21 @@ def analyze_project(text):
         print(f"- {model}", flush=True)
 
     results_by_chunk = {}
+
     failed_chunks = {}
 
-    # المرحلة الأولى: تحليل الأجزاء بالتوازي
+    # المرحلة الأولى: تحليل الأجزاء بالتوازي.
+
     with ThreadPoolExecutor(
         max_workers=MAX_WORKERS
     ) as executor:
 
         futures = []
 
-        for index, chunk in enumerate(chunks, start=1):
+        for index, chunk in enumerate(
+            chunks,
+            start=1
+        ):
 
             future = executor.submit(
                 _analyze_chunk_worker,
@@ -604,10 +904,10 @@ def analyze_project(text):
 
             futures.append(future)
 
-        # جمع نتائج جميع المهام بعد اكتمالها
         for future in as_completed(futures):
 
             try:
+
                 chunk_index, result, error = future.result()
 
                 if error is None and result is not None:
@@ -637,7 +937,8 @@ def analyze_project(text):
                     flush=True
                 )
 
-    # المرحلة الثانية: إعادة محاولة الأجزاء الفاشلة
+    # المرحلة الثانية: إعادة محاولة الأجزاء الفاشلة.
+
     if failed_chunks:
 
         print(
@@ -645,7 +946,9 @@ def analyze_project(text):
             flush=True
         )
 
-        failed_indexes = sorted(failed_chunks.keys())
+        failed_indexes = sorted(
+            failed_chunks.keys()
+        )
 
         for chunk_index in failed_indexes:
 
@@ -689,7 +992,8 @@ def analyze_project(text):
                     flush=True
                 )
 
-    # المرحلة الثالثة: تجميع نتائج الأجزاء الناجحة
+    # المرحلة الثالثة: تجميع النتائج.
+
     (
         language_errors,
         academic_notes,
@@ -701,7 +1005,9 @@ def analyze_project(text):
 
     completed_count = len(results_by_chunk)
 
-    failed_indexes = sorted(failed_chunks.keys())
+    failed_indexes = sorted(
+        failed_chunks.keys()
+    )
 
     print(
         f"الأجزاء الناجحة: {completed_count} من {total_chunks}",
@@ -758,119 +1064,23 @@ def analyze_project(text):
         "failed_chunks": []
     }
 
+
 # ============================================================
-# التحقق المستقل من مكونات مشروع التخرج وفق دليل الكلية
-# لا يؤثر هذا الفحص في نتائج التدقيق اللغوي أو الأكاديمي
+# قراءة استجابة فحص مكونات المشروع
 # ============================================================
-
-PROJECT_COMPONENTS = [
-    {
-        "id": "title_page",
-        "name": "صفحة العنوان",
-        "required": True
-    },
-    {
-        "id": "quran_page",
-        "name": "صفحة الآية القرآنية",
-        "required": True
-    },
-    {
-        "id": "department_approval",
-        "name": "صفحة الاعتماد من القسم",
-        "required": True
-    },
-    {
-        "id": "abstracts",
-        "name": "الملخص باللغتين العربية والإنجليزية",
-        "required": True
-    },
-    {
-        "id": "dedication",
-        "name": "صفحة الإهداء",
-        "required": True
-    },
-    {
-        "id": "acknowledgements",
-        "name": "صفحة شكر وتقدير",
-        "required": True
-    },
-    {
-        "id": "table_of_contents",
-        "name": "قائمة المحتويات (الفهرس)",
-        "required": True
-    },
-    {
-        "id": "tables_list",
-        "name": "قائمة الجداول",
-        "required": False
-    },
-    {
-        "id": "figures_list",
-        "name": "قائمة الرسومات والأشكال",
-        "required": False
-    },
-    {
-        "id": "abbreviations_list",
-        "name": "قائمة المختصرات المستعملة",
-        "required": False
-    },
-    {
-        "id": "symbols_list",
-        "name": "قائمة الرموز",
-        "required": False
-    },
-    {
-        "id": "project_chapters",
-        "name": "فصول المشروع، ويبدأ بفصل المقدمة",
-        "required": True
-    },
-    {
-        "id": "conclusions",
-        "name": "الخلاصة والاستنتاجات والتوصيات",
-        "required": True
-    },
-    {
-        "id": "references",
-        "name": "قائمة المراجع",
-        "required": True
-    },
-    {
-        "id": "appendices",
-        "name": "الملاحق",
-        "required": False
-    }
-]
-
-
-def _empty_components_result(message):
-    """إرجاع نتيجة فارغة عند تعذر التحقق."""
-
-    return {
-        "success": False,
-        "message": message,
-        "components": [
-            {
-                "id": item["id"],
-                "name": item["name"],
-                "required": item["required"],
-                "status": "غير مؤكد",
-                "evidence": "",
-                "note": "تعذر التحقق من هذا المكوّن."
-            }
-            for item in PROJECT_COMPONENTS
-        ]
-    }
-
 
 def _parse_components_response(response_text):
-    """تحويل استجابة فحص المكونات إلى بيانات منظمة."""
 
     if not response_text:
-        raise ValueError("استجابة Gemini الخاصة بالمكونات فارغة.")
+
+        raise ValueError(
+            "استجابة Gemini لفحص المكونات فارغة."
+        )
 
     result_text = response_text.strip()
 
     if result_text.startswith("```"):
+
         result_text = re.sub(
             r"^```(?:json)?\s*",
             "",
@@ -885,271 +1095,337 @@ def _parse_components_response(response_text):
         ).strip()
 
     try:
-        result = json.loads(result_text)
+
+        data = json.loads(result_text)
 
     except json.JSONDecodeError:
+
         start = result_text.find("{")
         end = result_text.rfind("}")
 
-        if start == -1 or end == -1 or end <= start:
+        if start < 0 or end <= start:
+
             raise ValueError(
-                "لم يتم العثور على JSON صالح في نتيجة فحص المكونات."
+                "لم يتم العثور على JSON صالح في استجابة فحص المكونات."
             )
 
-        result = json.loads(result_text[start:end + 1])
+        data = json.loads(
+            result_text[start:end + 1]
+        )
 
-    if not isinstance(result, dict):
-        raise ValueError("نتيجة فحص المكونات ليست كائن JSON.")
+    if not isinstance(data, dict):
 
-    returned_components = result.get("components")
+        raise ValueError(
+            "نتيجة فحص المكونات ليست كائن JSON."
+        )
 
-    if not isinstance(returned_components, list):
-        raise ValueError("قائمة المكونات في استجابة Gemini غير صحيحة.")
+    raw_components = data.get("components")
 
-    allowed_statuses = {
-        "موجود",
-        "غير موجود",
-        "غير مؤكد",
-        "غير مطلوب"
-    }
+    if not isinstance(raw_components, list):
 
-    returned_by_id = {}
+        raise ValueError(
+            "قائمة مكونات المشروع غير موجودة أو غير صحيحة."
+        )
 
-    for component in returned_components:
+    received = {}
 
-        if not isinstance(component, dict):
+    for item in raw_components:
+
+        if not isinstance(item, dict):
             continue
 
-        component_id = component.get("id")
+        component_id = str(
+            item.get("id", "")
+        ).strip()
 
-        if component_id not in {
-            item["id"] for item in PROJECT_COMPONENTS
-        }:
-            continue
+        if component_id:
+            received[component_id] = item
 
-        status = component.get("status")
+    normalized = []
 
-        if status not in allowed_statuses:
-            continue
+    for definition in PROJECT_COMPONENTS:
 
-        returned_by_id[component_id] = component
+        item = received.get(
+            definition["id"],
+            {}
+        )
 
-    final_components = []
+        status = str(
+            item.get("status", "غير مؤكد")
+        ).strip()
 
-    for required_component in PROJECT_COMPONENTS:
-
-        component_id = required_component["id"]
-        returned = returned_by_id.get(component_id)
-
-        if returned is None:
-            final_components.append({
-                "id": component_id,
-                "name": required_component["name"],
-                "required": required_component["required"],
-                "status": "غير مؤكد",
-                "evidence": "",
-                "note": "لم يقدم Gemini نتيجة واضحة لهذا المكوّن."
-            })
-            continue
-
-        status = returned.get("status")
-
-        # لا نسمح باعتبار المكونات الإلزامية غير مطلوبة.
-        if required_component["required"] and status == "غير مطلوب":
+        if status not in VALID_COMPONENT_STATUSES:
             status = "غير مؤكد"
 
-        # المكونات الاختيارية لا تعتبر مخالفة عند عدم وجودها.
-        if not required_component["required"] and status == "غير موجود":
-            status = "غير مطلوب"
+        if (
+            not definition["required"]
+            and status == "غير موجود"
+        ):
 
-        final_components.append({
-            "id": component_id,
-            "name": required_component["name"],
-            "required": required_component["required"],
-            "status": status,
-            "evidence": str(
-                returned.get("evidence", "")
-            ).strip(),
-            "note": str(
-                returned.get("note", "")
+            applicability = str(
+                item.get("applicability", "")
             ).strip()
+
+            if applicability == "لا ينطبق":
+                status = "غير مطلوب"
+
+        evidence = str(
+            item.get("evidence", "")
+        ).strip()
+
+        details = str(
+            item.get("details", "")
+        ).strip()
+
+        # لا نقبل وجود مكون دون دليل.
+
+        if status == "موجود" and not evidence:
+            status = "غير مؤكد"
+
+        # لا يمكن اعتبار عنصر مطلوب غير مطلوب.
+
+        if (
+            status == "غير مطلوب"
+            and definition["required"]
+        ):
+            status = "غير مؤكد"
+
+        normalized.append({
+            "id": definition["id"],
+            "name": definition["name"],
+            "required": definition["required"],
+            "status": status,
+            "evidence": evidence,
+            "details": details
         })
 
-    return final_components
+    summary = {
+        "total": len(normalized),
 
+        "present": sum(
+            1 for item in normalized
+            if item["status"] == "موجود"
+        ),
 
-def analyze_project_components(text):
-    """
-    التحقق من مكونات مشروع التخرج الخمسة عشر وفق دليل الكلية.
+        "missing": sum(
+            1 for item in normalized
+            if item["status"] == "غير موجود"
+        ),
 
-    هذه الوظيفة مستقلة عن analyze_project،
-    ولا تضيف نتائجها إلى مخالفات التنسيق.
-    """
+        "uncertain": sum(
+            1 for item in normalized
+            if item["status"] == "غير مؤكد"
+        ),
 
-    if not isinstance(text, str) or not text.strip():
-        return _empty_components_result(
-            "لا يوجد نص كافٍ للتحقق من مكونات المشروع."
+        "not_required": sum(
+            1 for item in normalized
+            if item["status"] == "غير مطلوب"
         )
+    }
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    return {
+        "success": True,
+        "message": "اكتمل فحص مكونات المشروع بواسطة Gemini.",
+        "components": normalized,
+        "summary": summary
+    }
 
-    if not api_key or not api_key.strip():
-        return _empty_components_result(
-            "مفتاح Gemini API غير موجود في متغيرات البيئة."
+
+# ============================================================
+# بناء تعليمات فحص مكونات المشروع
+# ============================================================
+
+def _build_components_prompt(project_text):
+
+    component_instructions = "\n".join(
+        (
+            f'- {item["id"]}: {item["name"]} — '
+            f'{item["instruction"]} '
+            f'({"مطلوب" if item["required"] else "اختياري"})'
         )
-
-    api_key = api_key.strip()
-
-    components_description = "\n".join(
-        [
-            (
-                f"- المعرف: {item['id']}\n"
-                f"  المكوّن: {item['name']}\n"
-                f"  إلزامي: {'نعم' if item['required'] else 'لا، اختياري'}"
-            )
-            for item in PROJECT_COMPONENTS
-        ]
+        for item in PROJECT_COMPONENTS
     )
 
-    prompt = f"""
-أنت مراجع أكاديمي متخصص في تدقيق مشاريع التخرج
-بكلية تقنية المعلومات - جامعة مصراتة.
+    return f"""
+أنت مراجع متخصص في التحقق من مكونات مشاريع التخرج وفق دليل كلية تقنية المعلومات.
 
-مهمتك هي التحقق من وجود مكونات المشروع وفق القائمة
-المأخوذة من دليل الكلية.
+مهمتك هي التحقق من وجود مكونات المشروع وترتيبها اعتماداً على النص المستخرج.
 
-أمامك النص الكامل المستخرج من مشروع التخرج.
-افحص المشروع كاملاً قبل إصدار أي حكم.
+هذا الفحص مستقل عن التدقيق اللغوي والمراجعة الأكاديمية والتنسيق.
 
-المكونات المطلوب التحقق منها:
+قائمة الدليل الرسمية:
 
-{components_description}
+{component_instructions}
 
-قواعد التحقق:
+قواعد التقييم:
 
-1. افحص النص كاملاً، ولا تحكم على غياب مكوّن
-   لمجرد أنك لم تجده في بداية المشروع أو نهايته.
+1. افحص النص كاملاً، ولا تحكم على غياب مكون من موضع واحد فقط.
 
-2. استخدم حالة "موجود" عندما تجد دليلاً واضحاً
-   على وجود المكوّن في المشروع.
+2. ابحث عن العناوين والمرادفات الواضحة، واستعمل محتوى الصفحة عند الحاجة لتأكيد المكون.
 
-3. استخدم حالة "غير موجود" للمكوّن الإلزامي فقط،
-   عندما يكون غيابه واضحاً بعد فحص النص كاملاً.
+3. لا تعتبر مجرد ذكر المكون داخل فقرة دليلاً على وجود صفحته أو قائمته.
 
-4. استخدم حالة "غير مؤكد" عندما لا يكفي النص
-   لإثبات وجود المكوّن أو غيابه.
+4. الحالة "موجود" تعني وجود دليل واضح في النص.
 
-5. المكونات الاختيارية هي:
-   - قائمة الجداول.
-   - قائمة الرسومات والأشكال.
-   - قائمة المختصرات المستعملة.
-   - قائمة الرموز.
-   - الملاحق.
+5. الحالة "غير موجود" تستخدم للمكونات المطلوبة فقط عندما لا يظهر لها دليل بعد فحص النص الكامل.
 
-   إذا لم يظهر دليل على الحاجة إليها أو وجودها،
-   فاستخدم حالة "غير مطلوب"، ولا تعتبر غيابها مخالفة.
+6. الحالة "غير مؤكد" تستخدم عندما لا يكفي النص المستخرج للحكم، أو عندما يكون العنوان أو المحتوى ملتبساً.
 
-6. بالنسبة إلى الملخص:
-   تحقق من وجود ملخص باللغة العربية وملخص باللغة الإنجليزية.
-   يجب أن يكون كل ملخص في صفحة مستقلة.
-   راعِ ترتيب الملخصين حسب لغة المشروع.
-   إذا وجدت ملخصاً واحداً فقط، فلا تعتبر المكوّن مكتملاً.
+7. الحالة "غير مطلوب" تستخدم للمكونات الاختيارية التي لا تنطبق على المشروع.
 
-7. بالنسبة إلى فصول المشروع:
-   تحقق من وجود الفصول، وأن يبدأ المشروع بفصل المقدمة.
-   لا تعتبر مجرد ذكر كلمة "المقدمة" داخل النص دليلاً كافياً
-   على وجود فصل المقدمة.
+8. لا تصنف المكونات الاختيارية على أنها مفقودة لمجرد عدم وجودها.
 
-8. بالنسبة إلى قائمة المحتويات:
-   تحقق من وجود قائمة فعلية للمحتويات،
-   وليس مجرد ورود عبارة "قائمة المحتويات" في نص عادي.
+9. الملخص العربي والملخص الإنجليزي كلاهما مطلوبان. إذا ظهر أحدهما فقط، فلا تصنف المكون كاملاً على أنه موجود.
 
-9. لا تعتمد على مجرد ذكر اسم المكوّن داخل فقرة
-   لإثبات وجود صفحة أو قسم مستقل له.
+10. يجب أن يكون كل ملخص في صفحة مستقلة، ويكون ترتيب الملخصين حسب لغة المشروع. إذا لم تتوفر معلومات كافية عن فواصل الصفحات أو لغة المشروع، اذكر ذلك في details واجعل الحالة "غير مؤكد" عند تعذر التحقق.
 
-10. لا تخترع أرقام صفحات أو أدلة غير موجودة في النص.
+11. يجب أن تبدأ فصول المشروع بفصل المقدمة. تحقق من تسلسل العناوين، ولا تعتمد على ذكر كلمة "المقدمة" داخل النص فقط.
 
-11. لا تخلط بين ذكر أحد المكونات في الشرح النظري
-    وبين وجوده فعلياً ضمن مكونات المشروع.
+12. لا تستنتج وجود صفحة اعتماد أو صفحة عنوان من معلومات متناثرة داخل المشروع.
 
-12. إذا تعذر التأكد من استقلال صفحة معينة من النص المستخرج،
-    فاستخدم "غير مؤكد" بدلاً من الجزم.
+13. لا تخترع أدلة أو أرقام صفحات.
 
-13. لا تضف مكونات جديدة خارج القائمة المحددة.
+14. عند الحالة "موجود"، اكتب في evidence عنواناً أو مقتطفاً قصيراً يثبت وجود المكون.
 
-14. لا تقدم أحكاماً تتعلق بالتنسيق أو الخطوط أو الهوامش.
-    هذه المهمة خاصة بوجود مكونات المشروع فقط.
+15. أعد جميع العناصر الخمسة عشر، ولا تحذف أي عنصر.
 
-أعد النتيجة بصيغة JSON صحيحة فقط، دون Markdown،
-وفق البنية التالية:
+أعد JSON صالحاً فقط، دون Markdown، وفق البنية التالية:
 
 {{
     "components": [
         {{
             "id": "title_page",
             "status": "موجود",
-            "evidence": "الدليل الذي ظهر في نص المشروع",
-            "note": "ملاحظة مختصرة"
+            "evidence": "عنوان أو مقتطف يثبت الوجود",
+            "details": "تفاصيل إضافية عند الحاجة",
+            "applicability": "ينطبق أو لا ينطبق"
         }}
     ]
 }}
 
-يجب أن تتضمن النتيجة جميع المعرفات الخمسة عشر
-كما وردت في القائمة، دون حذف أي مكوّن.
+استخدم الحالات التالية حرفياً فقط:
 
-النص الكامل للمشروع:
+"موجود"
+"غير موجود"
+"غير مؤكد"
+"غير مطلوب"
 
-{text}
+نص المشروع الكامل:
+
+{project_text}
 """
 
-    client = None
+
+# ============================================================
+# فحص مكونات المشروع بواسطة Gemini
+# ============================================================
+
+def analyze_project_components(text):
+    """
+    فحص وجود مكونات مشروع التخرج وفق دليل الكلية.
+    هذه الدالة مستقلة عن analyze_project.
+    """
+
+    if not isinstance(text, str) or not text.strip():
+
+        return _empty_components_result(
+            "لا يوجد نص كافٍ لفحص مكونات المشروع."
+        )
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key or not api_key.strip():
+
+        return _empty_components_result(
+            "مفتاح Gemini API غير موجود في متغيرات البيئة."
+        )
+
+    api_key = api_key.strip()
+
+    # تحديد حجم النص المرسل إلى Gemini.
+
+    max_chars = 90000
+
+    prompt_text = text
+
+    if len(prompt_text) > max_chars:
+
+        print(
+            "نص المشروع طويل لفحص المكونات؛ "
+            "سيتم إرسال بدايته ووسطه ونهايته.",
+            flush=True
+        )
+
+        third = max_chars // 3
+
+        middle_start = (
+            len(text) // 2 - third // 2
+        )
+
+        middle_end = (
+            len(text) // 2 + third // 2
+        )
+
+        prompt_text = (
+            text[:third]
+            + "\n\n[مقتطف من منتصف المشروع]\n\n"
+            + text[middle_start:middle_end]
+            + "\n\n[مقتطف من نهاية المشروع]\n\n"
+            + text[-third:]
+        )
+
+    prompt = _build_components_prompt(
+        prompt_text
+    )
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GEMINI_TIMEOUT,
+            retry_options=types.HttpRetryOptions(
+                attempts=1
+            )
+        )
+    )
+
     last_error = None
 
     try:
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(
-                timeout=GEMINI_TIMEOUT,
-                retry_options=types.HttpRetryOptions(
-                    attempts=1
-                )
-            )
-        )
 
         for model in GEMINI_MODELS:
 
             print(
-                f"بدء التحقق من مكونات المشروع باستخدام {model}.",
+                f"فحص مكونات المشروع باستخدام {model}.",
                 flush=True
             )
 
-            for attempt in range(MAX_RETRIES_PER_MODEL):
+            for attempt in range(
+                MAX_RETRIES_PER_MODEL
+            ):
 
                 try:
+
                     response = client.models.generate_content(
                         model=model,
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             temperature=0,
-                            max_output_tokens=4096,
+                            max_output_tokens=6000,
                             response_mime_type="application/json"
                         )
                     )
 
-                    components = _parse_components_response(
+                    result = _parse_components_response(
                         response.text
                     )
 
                     print(
-                        "اكتمل التحقق من مكونات المشروع بواسطة Gemini.",
+                        "اكتمل فحص مكونات المشروع: "
+                        f"{result['summary']}",
                         flush=True
                     )
 
-                    return {
-                        "success": True,
-                        "message": "اكتمل التحقق من مكونات المشروع.",
-                        "components": components
-                    }
+                    return result
 
                 except Exception as error:
 
@@ -1164,46 +1440,28 @@ def analyze_project_components(text):
                     if not _is_temporary_error(error):
                         break
 
-                    if attempt == MAX_RETRIES_PER_MODEL - 1:
-                        break
+                    if attempt < MAX_RETRIES_PER_MODEL - 1:
 
-                    wait_time = (
-                        RETRY_DELAYS[attempt]
-                        + random.uniform(0, 3)
-                    )
+                        wait_time = (
+                            RETRY_DELAYS[attempt]
+                            + random.uniform(0, 3)
+                        )
 
-                    print(
-                        f"إعادة المحاولة بعد {wait_time:.1f} ثانية.",
-                        flush=True
-                    )
+                        print(
+                            f"انتظار {wait_time:.1f} ثانية "
+                            "قبل إعادة المحاولة.",
+                            flush=True
+                        )
 
-                    time.sleep(wait_time)
-
-            print(
-                "الانتقال إلى نموذج Gemini التالي لفحص المكونات.",
-                flush=True
-            )
-
-        raise RuntimeError(
-            f"تعذر فحص مكونات المشروع باستخدام النموذجين. "
-            f"آخر خطأ: {last_error}"
-        )
-
-    except Exception as error:
-
-        print(
-            f"فشل التحقق من مكونات المشروع: {error}",
-            flush=True
-        )
+                        time.sleep(wait_time)
 
         return _empty_components_result(
-            "تعذر إكمال التحقق من مكونات المشروع بواسطة Gemini."
+            f"تعذر إكمال فحص مكونات المشروع. آخر خطأ: {last_error}"
         )
 
     finally:
 
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
+        try:
+            client.close()
+        except Exception:
+            pass

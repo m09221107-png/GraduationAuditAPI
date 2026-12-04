@@ -1,12 +1,8 @@
-﻿
-import json
+﻿import json
 import urllib.request
 import urllib.error
 
-from gemini_checker import (
-    analyze_project,
-    analyze_project_components
-)
+from gemini_checker import analyze_project, analyze_project_components
 
 
 # إعدادات Ollama الاحتياطي
@@ -333,68 +329,63 @@ def analyze_content(paragraphs):
     # الانتقال إلى Ollama فقط عند عدم وجود نتيجة كاملة أو جزئية من Gemini.
     return _analyze_with_ollama(text)
 
-def analyze_components(paragraphs):
-    """
-    التحقق من مكونات مشروع التخرج الخمسة عشر
-    باستخدام Gemini بصورة مستقلة عن تحليل المحتوى الأكاديمي.
-    """
 
-    text = "\n".join(
+def analyze_components(paragraphs):
+    """فحص مكونات مشروع التخرج بواسطة Gemini وفق دليل الكلية."""
+
+    project_text = "\n".join(
         paragraph.strip()
         for paragraph in paragraphs
         if paragraph and paragraph.strip()
     )
 
-    if not text:
-        return {
-            "success": False,
-            "message": "لم يتم العثور على نص قابل للتحقق.",
-            "components": []
-        }
+    if not project_text:
+        return None, "لا يوجد نص لفحص مكونات المشروع."
 
     print(
-        "بدء التحقق من مكونات المشروع باستخدام Gemini...",
+        "بدء فحص مكونات المشروع بواسطة Gemini...",
         flush=True
     )
 
     print(
         "عدد أحرف النص المرسل لفحص المكونات:",
-        len(text),
+        len(project_text),
         flush=True
     )
 
     try:
-        result = analyze_project_components(text)
+        components_result = analyze_project_components(project_text)
 
-        if not isinstance(result, dict):
-            raise TypeError(
-                "أعاد Gemini نتيجة غير صالحة لفحص المكونات."
+        if not isinstance(components_result, dict):
+            return None, "أعاد Gemini نتيجة غير صالحة لفحص مكونات المشروع."
+
+        if not components_result.get("success"):
+            error_message = components_result.get(
+                "message",
+                "تعذر إكمال فحص مكونات المشروع."
             )
 
-        if result.get("success"):
             print(
-                "اكتمل التحقق من مكونات المشروع بنجاح.",
-                flush=True
-            )
-        else:
-            print(
-                "تعذر إكمال التحقق من مكونات المشروع:",
-                result.get("message", "سبب غير محدد"),
+                f"تعذر فحص مكونات المشروع: {error_message}",
                 flush=True
             )
 
-        return result
-
-    except Exception as error:
+            return components_result, error_message
 
         print(
-            f"حدث خطأ أثناء التحقق من مكونات المشروع: "
+            "اكتمل فحص مكونات المشروع بواسطة Gemini بنجاح.",
+            flush=True
+        )
+
+        return components_result, None
+
+    except Exception as error:
+        error_message = str(error)
+
+        print(
+            f"حدث خطأ أثناء فحص مكونات المشروع: "
             f"{type(error).__name__}: {error}",
             flush=True
         )
 
-        return {
-            "success": False,
-            "message": "حدث خطأ أثناء التحقق من مكونات المشروع.",
-            "components": []
-        }
+        return None, error_message
