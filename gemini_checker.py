@@ -757,3 +757,453 @@ def analyze_project(text):
         "general_notes": general_notes,
         "failed_chunks": []
     }
+
+# ============================================================
+# التحقق المستقل من مكونات مشروع التخرج وفق دليل الكلية
+# لا يؤثر هذا الفحص في نتائج التدقيق اللغوي أو الأكاديمي
+# ============================================================
+
+PROJECT_COMPONENTS = [
+    {
+        "id": "title_page",
+        "name": "صفحة العنوان",
+        "required": True
+    },
+    {
+        "id": "quran_page",
+        "name": "صفحة الآية القرآنية",
+        "required": True
+    },
+    {
+        "id": "department_approval",
+        "name": "صفحة الاعتماد من القسم",
+        "required": True
+    },
+    {
+        "id": "abstracts",
+        "name": "الملخص باللغتين العربية والإنجليزية",
+        "required": True
+    },
+    {
+        "id": "dedication",
+        "name": "صفحة الإهداء",
+        "required": True
+    },
+    {
+        "id": "acknowledgements",
+        "name": "صفحة شكر وتقدير",
+        "required": True
+    },
+    {
+        "id": "table_of_contents",
+        "name": "قائمة المحتويات (الفهرس)",
+        "required": True
+    },
+    {
+        "id": "tables_list",
+        "name": "قائمة الجداول",
+        "required": False
+    },
+    {
+        "id": "figures_list",
+        "name": "قائمة الرسومات والأشكال",
+        "required": False
+    },
+    {
+        "id": "abbreviations_list",
+        "name": "قائمة المختصرات المستعملة",
+        "required": False
+    },
+    {
+        "id": "symbols_list",
+        "name": "قائمة الرموز",
+        "required": False
+    },
+    {
+        "id": "project_chapters",
+        "name": "فصول المشروع، ويبدأ بفصل المقدمة",
+        "required": True
+    },
+    {
+        "id": "conclusions",
+        "name": "الخلاصة والاستنتاجات والتوصيات",
+        "required": True
+    },
+    {
+        "id": "references",
+        "name": "قائمة المراجع",
+        "required": True
+    },
+    {
+        "id": "appendices",
+        "name": "الملاحق",
+        "required": False
+    }
+]
+
+
+def _empty_components_result(message):
+    """إرجاع نتيجة فارغة عند تعذر التحقق."""
+
+    return {
+        "success": False,
+        "message": message,
+        "components": [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "required": item["required"],
+                "status": "غير مؤكد",
+                "evidence": "",
+                "note": "تعذر التحقق من هذا المكوّن."
+            }
+            for item in PROJECT_COMPONENTS
+        ]
+    }
+
+
+def _parse_components_response(response_text):
+    """تحويل استجابة فحص المكونات إلى بيانات منظمة."""
+
+    if not response_text:
+        raise ValueError("استجابة Gemini الخاصة بالمكونات فارغة.")
+
+    result_text = response_text.strip()
+
+    if result_text.startswith("```"):
+        result_text = re.sub(
+            r"^```(?:json)?\s*",
+            "",
+            result_text,
+            flags=re.IGNORECASE
+        )
+
+        result_text = re.sub(
+            r"\s*```$",
+            "",
+            result_text
+        ).strip()
+
+    try:
+        result = json.loads(result_text)
+
+    except json.JSONDecodeError:
+        start = result_text.find("{")
+        end = result_text.rfind("}")
+
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError(
+                "لم يتم العثور على JSON صالح في نتيجة فحص المكونات."
+            )
+
+        result = json.loads(result_text[start:end + 1])
+
+    if not isinstance(result, dict):
+        raise ValueError("نتيجة فحص المكونات ليست كائن JSON.")
+
+    returned_components = result.get("components")
+
+    if not isinstance(returned_components, list):
+        raise ValueError("قائمة المكونات في استجابة Gemini غير صحيحة.")
+
+    allowed_statuses = {
+        "موجود",
+        "غير موجود",
+        "غير مؤكد",
+        "غير مطلوب"
+    }
+
+    returned_by_id = {}
+
+    for component in returned_components:
+
+        if not isinstance(component, dict):
+            continue
+
+        component_id = component.get("id")
+
+        if component_id not in {
+            item["id"] for item in PROJECT_COMPONENTS
+        }:
+            continue
+
+        status = component.get("status")
+
+        if status not in allowed_statuses:
+            continue
+
+        returned_by_id[component_id] = component
+
+    final_components = []
+
+    for required_component in PROJECT_COMPONENTS:
+
+        component_id = required_component["id"]
+        returned = returned_by_id.get(component_id)
+
+        if returned is None:
+            final_components.append({
+                "id": component_id,
+                "name": required_component["name"],
+                "required": required_component["required"],
+                "status": "غير مؤكد",
+                "evidence": "",
+                "note": "لم يقدم Gemini نتيجة واضحة لهذا المكوّن."
+            })
+            continue
+
+        status = returned.get("status")
+
+        # لا نسمح باعتبار المكونات الإلزامية غير مطلوبة.
+        if required_component["required"] and status == "غير مطلوب":
+            status = "غير مؤكد"
+
+        # المكونات الاختيارية لا تعتبر مخالفة عند عدم وجودها.
+        if not required_component["required"] and status == "غير موجود":
+            status = "غير مطلوب"
+
+        final_components.append({
+            "id": component_id,
+            "name": required_component["name"],
+            "required": required_component["required"],
+            "status": status,
+            "evidence": str(
+                returned.get("evidence", "")
+            ).strip(),
+            "note": str(
+                returned.get("note", "")
+            ).strip()
+        })
+
+    return final_components
+
+
+def analyze_project_components(text):
+    """
+    التحقق من مكونات مشروع التخرج الخمسة عشر وفق دليل الكلية.
+
+    هذه الوظيفة مستقلة عن analyze_project،
+    ولا تضيف نتائجها إلى مخالفات التنسيق.
+    """
+
+    if not isinstance(text, str) or not text.strip():
+        return _empty_components_result(
+            "لا يوجد نص كافٍ للتحقق من مكونات المشروع."
+        )
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key or not api_key.strip():
+        return _empty_components_result(
+            "مفتاح Gemini API غير موجود في متغيرات البيئة."
+        )
+
+    api_key = api_key.strip()
+
+    components_description = "\n".join(
+        [
+            (
+                f"- المعرف: {item['id']}\n"
+                f"  المكوّن: {item['name']}\n"
+                f"  إلزامي: {'نعم' if item['required'] else 'لا، اختياري'}"
+            )
+            for item in PROJECT_COMPONENTS
+        ]
+    )
+
+    prompt = f"""
+أنت مراجع أكاديمي متخصص في تدقيق مشاريع التخرج
+بكلية تقنية المعلومات - جامعة مصراتة.
+
+مهمتك هي التحقق من وجود مكونات المشروع وفق القائمة
+المأخوذة من دليل الكلية.
+
+أمامك النص الكامل المستخرج من مشروع التخرج.
+افحص المشروع كاملاً قبل إصدار أي حكم.
+
+المكونات المطلوب التحقق منها:
+
+{components_description}
+
+قواعد التحقق:
+
+1. افحص النص كاملاً، ولا تحكم على غياب مكوّن
+   لمجرد أنك لم تجده في بداية المشروع أو نهايته.
+
+2. استخدم حالة "موجود" عندما تجد دليلاً واضحاً
+   على وجود المكوّن في المشروع.
+
+3. استخدم حالة "غير موجود" للمكوّن الإلزامي فقط،
+   عندما يكون غيابه واضحاً بعد فحص النص كاملاً.
+
+4. استخدم حالة "غير مؤكد" عندما لا يكفي النص
+   لإثبات وجود المكوّن أو غيابه.
+
+5. المكونات الاختيارية هي:
+   - قائمة الجداول.
+   - قائمة الرسومات والأشكال.
+   - قائمة المختصرات المستعملة.
+   - قائمة الرموز.
+   - الملاحق.
+
+   إذا لم يظهر دليل على الحاجة إليها أو وجودها،
+   فاستخدم حالة "غير مطلوب"، ولا تعتبر غيابها مخالفة.
+
+6. بالنسبة إلى الملخص:
+   تحقق من وجود ملخص باللغة العربية وملخص باللغة الإنجليزية.
+   يجب أن يكون كل ملخص في صفحة مستقلة.
+   راعِ ترتيب الملخصين حسب لغة المشروع.
+   إذا وجدت ملخصاً واحداً فقط، فلا تعتبر المكوّن مكتملاً.
+
+7. بالنسبة إلى فصول المشروع:
+   تحقق من وجود الفصول، وأن يبدأ المشروع بفصل المقدمة.
+   لا تعتبر مجرد ذكر كلمة "المقدمة" داخل النص دليلاً كافياً
+   على وجود فصل المقدمة.
+
+8. بالنسبة إلى قائمة المحتويات:
+   تحقق من وجود قائمة فعلية للمحتويات،
+   وليس مجرد ورود عبارة "قائمة المحتويات" في نص عادي.
+
+9. لا تعتمد على مجرد ذكر اسم المكوّن داخل فقرة
+   لإثبات وجود صفحة أو قسم مستقل له.
+
+10. لا تخترع أرقام صفحات أو أدلة غير موجودة في النص.
+
+11. لا تخلط بين ذكر أحد المكونات في الشرح النظري
+    وبين وجوده فعلياً ضمن مكونات المشروع.
+
+12. إذا تعذر التأكد من استقلال صفحة معينة من النص المستخرج،
+    فاستخدم "غير مؤكد" بدلاً من الجزم.
+
+13. لا تضف مكونات جديدة خارج القائمة المحددة.
+
+14. لا تقدم أحكاماً تتعلق بالتنسيق أو الخطوط أو الهوامش.
+    هذه المهمة خاصة بوجود مكونات المشروع فقط.
+
+أعد النتيجة بصيغة JSON صحيحة فقط، دون Markdown،
+وفق البنية التالية:
+
+{{
+    "components": [
+        {{
+            "id": "title_page",
+            "status": "موجود",
+            "evidence": "الدليل الذي ظهر في نص المشروع",
+            "note": "ملاحظة مختصرة"
+        }}
+    ]
+}}
+
+يجب أن تتضمن النتيجة جميع المعرفات الخمسة عشر
+كما وردت في القائمة، دون حذف أي مكوّن.
+
+النص الكامل للمشروع:
+
+{text}
+"""
+
+    client = None
+    last_error = None
+
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=GEMINI_TIMEOUT,
+                retry_options=types.HttpRetryOptions(
+                    attempts=1
+                )
+            )
+        )
+
+        for model in GEMINI_MODELS:
+
+            print(
+                f"بدء التحقق من مكونات المشروع باستخدام {model}.",
+                flush=True
+            )
+
+            for attempt in range(MAX_RETRIES_PER_MODEL):
+
+                try:
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=0,
+                            max_output_tokens=4096,
+                            response_mime_type="application/json"
+                        )
+                    )
+
+                    components = _parse_components_response(
+                        response.text
+                    )
+
+                    print(
+                        "اكتمل التحقق من مكونات المشروع بواسطة Gemini.",
+                        flush=True
+                    )
+
+                    return {
+                        "success": True,
+                        "message": "اكتمل التحقق من مكونات المشروع.",
+                        "components": components
+                    }
+
+                except Exception as error:
+
+                    last_error = error
+
+                    print(
+                        f"فشل فحص المكونات باستخدام {model}: "
+                        f"{type(error).__name__}: {error}",
+                        flush=True
+                    )
+
+                    if not _is_temporary_error(error):
+                        break
+
+                    if attempt == MAX_RETRIES_PER_MODEL - 1:
+                        break
+
+                    wait_time = (
+                        RETRY_DELAYS[attempt]
+                        + random.uniform(0, 3)
+                    )
+
+                    print(
+                        f"إعادة المحاولة بعد {wait_time:.1f} ثانية.",
+                        flush=True
+                    )
+
+                    time.sleep(wait_time)
+
+            print(
+                "الانتقال إلى نموذج Gemini التالي لفحص المكونات.",
+                flush=True
+            )
+
+        raise RuntimeError(
+            f"تعذر فحص مكونات المشروع باستخدام النموذجين. "
+            f"آخر خطأ: {last_error}"
+        )
+
+    except Exception as error:
+
+        print(
+            f"فشل التحقق من مكونات المشروع: {error}",
+            flush=True
+        )
+
+        return _empty_components_result(
+            "تعذر إكمال التحقق من مكونات المشروع بواسطة Gemini."
+        )
+
+    finally:
+
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass

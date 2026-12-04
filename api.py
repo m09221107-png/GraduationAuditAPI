@@ -31,7 +31,10 @@ from audit_engine import (
     run_page_numbering_checks,
 )
 
-from ai_content_checker import analyze_content
+from ai_content_checker import (
+    analyze_content,
+    analyze_components
+)
 
 class ChatbotRequest(BaseModel):
     message: str
@@ -567,6 +570,8 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     compliance = calculate_compliance_percentage(rules, results)
     results = [item for item in results if not item.get("_complianceOnly")]
 
+
+    # تحليل المحتوى الأكاديمي واللغوي
     content_analysis = None
     content_analysis_error = None
 
@@ -574,6 +579,28 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         content_analysis = analyze_content(paragraph_texts)
     except Exception as exc:
         content_analysis_error = str(exc)
+
+    # التحقق المستقل من مكونات المشروع الخمسة عشر
+    components_analysis = None
+    components_analysis_error = None
+
+    try:
+        components_analysis = analyze_components(paragraph_texts)
+
+        if not components_analysis.get("success"):
+            components_analysis_error = components_analysis.get(
+                "message",
+                "تعذر التحقق من مكونات المشروع."
+            )
+
+    except Exception as exc:
+        components_analysis_error = str(exc)
+
+        print(
+            "حدث خطأ أثناء التحقق من مكونات المشروع:",
+            repr(exc),
+            flush=True
+        )
 
     audit_ref = db.collection("audits").document()
     created_at = datetime.now(timezone.utc)
@@ -589,11 +616,15 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "issueCount": len(results),
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
+        "componentsAnalysis": components_analysis,
+        "componentsAnalysisError": components_analysis_error,
         "status": "completed",
         "createdAt": created_at,
     }
 
     audit_ref.set(audit_data)
+
+
 
     # إنشاء إشعار داخل الموقع
     notification_ref = db.collection("notifications").document()
