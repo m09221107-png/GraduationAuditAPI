@@ -754,30 +754,30 @@ def get_section_start_paragraphs(document):
 
 
 
-
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     document = load_docx(file_path)
     paragraph_count = get_paragraph_count(document)
     paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
 
-# تحديد صفحات الفقرات وإجمالي الصفحات باستخدام PDF.
-pdf_page_numbers, pdf_total_pages = get_pdf_page_data(
-    file_path,
-    paragraph_texts
-)
+    # تحديد صفحات الفقرات وإجمالي الصفحات باستخدام PDF.
+    pdf_page_numbers, pdf_total_pages = get_pdf_page_data(
+        file_path,
+        paragraph_texts
+    )
 
-# الاحتفاظ بالطريقة القديمة كخطة احتياطية عند تعذر استخراج PDF.
-page_numbers = get_word_page_numbers(
-    file_path,
-    paragraph_texts
-)
+    # الاحتفاظ بالطريقة القديمة كخطة احتياطية عند تعذر استخراج PDF.
+    page_numbers = get_word_page_numbers(
+        file_path,
+        paragraph_texts
+    )
 
-# استخدام عدد صفحات PDF، وعند تعذره نستخدم الطريقة السابقة.
-total_pages = (
-    pdf_total_pages
-    if pdf_total_pages is not None
-    else get_actual_page_count(file_path)
-)
+    # استخدام عدد صفحات PDF، وعند تعذره نستخدم الطريقة السابقة.
+    total_pages = (
+        pdf_total_pages
+        if pdf_total_pages is not None
+        else get_actual_page_count(file_path)
+    )
+
     rules = get_active_rules(db, "final_report")
     results = []
 
@@ -840,23 +840,23 @@ total_pages = (
     section_start_paragraphs = get_section_start_paragraphs(document)
 
     # ========================================================
-    # ربط نتائج التدقيق بأرقام الصفحات التقديرية
+    # ربط نتائج التدقيق بأرقام الصفحات
     # ========================================================
 
-for result in results:
-    paragraph_index = result.get("paragraph")
+    for result in results:
+        paragraph_index = result.get("paragraph")
 
-    if paragraph_index is not None:
-        paragraph_index = int(paragraph_index)
+        if paragraph_index is not None:
+            paragraph_index = int(paragraph_index)
 
-        # استخدام رقم الصفحة المستخرج من PDF أولاً.
-        # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
-        result["filePage"] = pdf_page_numbers.get(
-            paragraph_index,
-            page_numbers.get(paragraph_index)
-        )
+            # استخدام رقم الصفحة المستخرج من PDF أولاً.
+            # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
+            result["filePage"] = pdf_page_numbers.get(
+                paragraph_index,
+                page_numbers.get(paragraph_index)
+            )
 
-        elif result.get("check") == "margins":
+                elif result.get("check") == "margins":
             import re
 
             match = re.search(
@@ -871,8 +871,10 @@ for result in results:
                 if 0 <= section_index < len(section_start_paragraphs):
                     start_index = section_start_paragraphs[section_index]
 
-                    result["filePage"] = page_numbers.get(
-                        start_index
+                    # استخدام PDF أولاً، ثم الطريقة القديمة كاحتياط.
+                    result["filePage"] = pdf_page_numbers.get(
+                        start_index,
+                        page_numbers.get(start_index)
                     )
 
     # ========================================================
@@ -946,16 +948,13 @@ for result in results:
         "paragraphCount": paragraph_count,
         "pageCount": total_pages,
 
-        # نتائج التنسيق والبنية
         "results": results,
         "compliance": compliance,
         "issueCount": len(results),
 
-        # تحليل المحتوى الأكاديمي واللغوي
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
 
-        # فحص مكونات المشروع المستقل
         "componentsAnalysis": components_analysis,
         "componentsAnalysisError": components_analysis_error,
 
