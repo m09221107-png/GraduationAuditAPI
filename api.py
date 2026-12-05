@@ -639,6 +639,16 @@ def get_pdf_page_data(file_path, paragraph_texts):
                 for page in pdf
             ]
 
+            print("\n===== PDF PAGE DEBUG =====", flush=True)
+
+            for i, page_text in enumerate(page_texts):
+                print(
+                    f"PDF PAGE {i + 1}: {page_text[:250]}",
+                    flush=True
+                )
+
+            print("===== END PDF PAGE DEBUG =====\n", flush=True)
+
         page_numbers = {}
         last_page_index = 0
 
