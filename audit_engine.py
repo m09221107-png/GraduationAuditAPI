@@ -553,6 +553,22 @@ def run_line_spacing_checks(document, active_rules):
     return results
     
 
+def _get_margin_cm(section, side):
+    """قراءة هامش الصفحة بالسنتيمتر مع دعم القيم العشرية."""
+    pg_mar = section._sectPr.pgMar
+
+    if pg_mar is None:
+        return None
+
+    raw_value = pg_mar.get(qn(f"w:{side}"))
+
+    if raw_value is None:
+        return None
+
+    try:
+        return float(raw_value) * 2.54 / 1440
+    except (TypeError, ValueError):
+        return None
 
 def run_page_margin_checks(document, rules):
     """فحص هوامش صفحات مستند Word وفق القواعد النشطة."""
@@ -561,6 +577,23 @@ def run_page_margin_checks(document, rules):
     from docx.oxml.ns import qn
 
     results = []
+
+    # قراءة الهامش مباشرة من XML لدعم القيم العشرية.
+    def get_margin_cm(section, side):
+        pg_mar = section._sectPr.pgMar
+
+        if pg_mar is None:
+            return None
+
+        raw_value = pg_mar.get(qn(f"w:{side}"))
+
+        if raw_value is None:
+            return None
+
+        try:
+            return float(raw_value) * 2.54 / 1440
+        except (TypeError, ValueError):
+            return None
 
     margin_rules = [
         rule for rule in rules
@@ -650,10 +683,10 @@ def run_page_margin_checks(document, rules):
             section_number = section_index + 1
 
             actual_margins = {
-                "الأعلى": section.top_margin.cm,
-                "الأسفل": section.bottom_margin.cm,
-                "اليمين": section.right_margin.cm,
-                "اليسار": section.left_margin.cm
+                "الأعلى": get_margin_cm(section, "top"),
+                "الأسفل": get_margin_cm(section, "bottom"),
+                "اليمين": get_margin_cm(section, "right"),
+                "اليسار": get_margin_cm(section, "left")
             }
 
             expected_margins = {
@@ -669,6 +702,12 @@ def run_page_margin_checks(document, rules):
 
                 actual = actual_margins[side]
 
+                if actual is None:
+                    differences.append(
+                        f"تعذر قراءة الهامش {side}"
+                    )
+                    continue
+
                 if abs(actual - expected) > 0.05:
                     differences.append(
                         f"{side}: الحالي {actual:.2f} سم، "
@@ -683,7 +722,6 @@ def run_page_margin_checks(document, rules):
                     else None
                 )
 
-                # لا نستخدم فهرسًا خارج عدد فقرات المستند.
                 if (
                     start_paragraph is not None
                     and start_paragraph >= len(document.paragraphs)
@@ -704,6 +742,7 @@ def run_page_margin_checks(document, rules):
                 })
 
     return results
+
 
 def run_paper_size_checks(document, rules):
     """التحقق من أن حجم الورق A4 وفق القواعد النشطة."""
