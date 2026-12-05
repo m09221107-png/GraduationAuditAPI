@@ -837,7 +837,8 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # تحديد بداية الأقسام تلقائيًا
     # ========================================================
 
-    section_start_paragraphs = get_section_start_paragraphs(document)
+    
+section_start_paragraphs = get_section_start_paragraphs(document)
 
     # ========================================================
     # ربط نتائج التدقيق بأرقام الصفحات
@@ -856,7 +857,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
                 page_numbers.get(paragraph_index)
             )
 
-                elif result.get("check") == "margins":
+        elif result.get("check") == "margins":
             import re
 
             match = re.search(
@@ -878,6 +879,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
                     )
 
     # ========================================================
+
     # حساب الالتزام بمعايير التنسيق فقط
     # ========================================================
 
