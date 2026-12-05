@@ -324,9 +324,7 @@ def _parse_json_response(response_text):
 
     # الملاحظات العامة نصوص
 
-# توحيد الملاحظات العامة إلى نصوص
-normalized_general_notes = []
-
+    # توحيد الملاحظات العامة إلى نصوص
     normalized_general_notes = []
 
     for item in result["general_notes"]:
@@ -342,7 +340,6 @@ normalized_general_notes = []
                 or item.get("title")
                 or ""
             )
-
             note = str(note).strip()
 
         else:
