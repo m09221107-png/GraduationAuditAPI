@@ -327,38 +327,36 @@ def _parse_json_response(response_text):
 # توحيد الملاحظات العامة إلى نصوص
 normalized_general_notes = []
 
-for item in result["general_notes"]:
+    normalized_general_notes = []
 
-    if isinstance(item, str):
-        note = item.strip()
+    for item in result["general_notes"]:
 
-    elif isinstance(item, dict):
-        note = (
-            item.get("description")
-            or item.get("text")
-            or item.get("note")
-            or item.get("title")
-            or ""
-        )
+        if isinstance(item, str):
+            note = item.strip()
 
-        note = str(note).strip()
+        elif isinstance(item, dict):
+            note = (
+                item.get("description")
+                or item.get("text")
+                or item.get("note")
+                or item.get("title")
+                or ""
+            )
 
-    else:
-        continue
+            note = str(note).strip()
 
-    if note:
-        normalized_general_notes.append(note)
+        else:
+            continue
 
-result["general_notes"] = normalized_general_notes
-        )
+        if note:
+            normalized_general_notes.append(note)
+
+    result["general_notes"] = normalized_general_notes
 
     return {
         section: result[section]
         for section in sections
     }
-
-
-
 # ============================================================
 # تقسيم النص إلى أجزاء
 # ============================================================
