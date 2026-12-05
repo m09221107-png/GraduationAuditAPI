@@ -955,18 +955,17 @@ def analyze_project(text):
 
     # المرحلة الثالثة: تجميع النتائج.
 
-   final_results = _remove_duplicates(
-    results_by_chunk,
-    total_chunks
-)
+    final_results = _remove_duplicates(
+        results_by_chunk,
+        total_chunks
+    )
 
-language_errors = final_results["language_errors"]
-
-punctuation_errors = final_results["punctuation_errors"]
-terminology_notes = final_results["terminology_notes"]
-style_suggestions = final_results["style_suggestions"]
-academic_notes = final_results["academic_notes"]
-general_notes = final_results["general_notes"]
+    language_errors = final_results["language_errors"]
+    punctuation_errors = final_results["punctuation_errors"]
+    terminology_notes = final_results["terminology_notes"]
+    style_suggestions = final_results["style_suggestions"]
+    academic_notes = final_results["academic_notes"]
+    general_notes = final_results["general_notes"]
 
     completed_count = len(results_by_chunk)
 
@@ -985,7 +984,6 @@ general_notes = final_results["general_notes"]
             f"الأجزاء التي تعذر تحليلها: {failed_indexes}",
             flush=True
         )
-
         return {
             "success": False,
             "partial_success": completed_count > 0,
