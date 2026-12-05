@@ -235,6 +235,7 @@ def _is_temporary_error(error):
 # قراءة استجابة التحليل الأكاديمي
 # ============================================================
 
+
 def _parse_json_response(response_text):
 
     if not response_text:
@@ -258,7 +259,6 @@ def _parse_json_response(response_text):
         ).strip()
 
     try:
-
         result = json.loads(result_text)
 
     except json.JSONDecodeError:
@@ -267,68 +267,70 @@ def _parse_json_response(response_text):
         end = result_text.rfind("}")
 
         if start == -1 or end == -1 or end <= start:
-
             raise ValueError(
                 "لم يتم العثور على JSON صالح في استجابة Gemini."
             )
 
-        result = json.loads(
-            result_text[start:end + 1]
-        )
+        result = json.loads(result_text[start:end + 1])
 
     if not isinstance(result, dict):
+        raise ValueError("نتيجة Gemini ليست كائن JSON.")
 
-        raise ValueError(
-            "نتيجة Gemini ليست كائن JSON."
-        )
-
-    language_errors = result.get(
+    # الأقسام المطلوبة في نتيجة التدقيق
+    sections = [
         "language_errors",
-        []
-    )
-
-    academic_notes = result.get(
+        "punctuation_errors",
+        "terminology_notes",
+        "style_suggestions",
         "academic_notes",
-        []
-    )
+        "general_notes"
+    ]
 
-    general_notes = result.get(
-        "general_notes",
-        []
-    )
+    # التأكد من أن كل قسم عبارة عن قائمة
+    for section in sections:
 
-    if not isinstance(language_errors, list):
-        raise ValueError("تنسيق الأخطاء اللغوية غير صحيح.")
+        items = result.get(section, [])
 
-    if not isinstance(academic_notes, list):
-        raise ValueError("تنسيق الملاحظات الأكاديمية غير صحيح.")
+        if not isinstance(items, list):
+            raise ValueError(
+                f"تنسيق القسم {section} غير صحيح."
+            )
 
-    if not isinstance(general_notes, list):
-        raise ValueError("تنسيق الملاحظات العامة غير صحيح.")
+        result[section] = items
 
-    if not all(
-        isinstance(item, dict)
-        for item in language_errors
-    ):
-        raise ValueError("بعض الأخطاء اللغوية غير صحيحة.")
+    # الأقسام التي يجب أن تحتوي على عناصر من نوع Dictionary
+    dictionary_sections = [
+        "language_errors",
+        "punctuation_errors",
+        "terminology_notes",
+        "style_suggestions",
+        "academic_notes"
+    ]
 
-    if not all(
-        isinstance(item, dict)
-        for item in academic_notes
-    ):
-        raise ValueError("بعض الملاحظات الأكاديمية غير صحيحة.")
+    for section in dictionary_sections:
 
+        if not all(
+            isinstance(item, dict)
+            for item in result[section]
+        ):
+            raise ValueError(
+                f"بعض عناصر القسم {section} غير صحيحة."
+            )
+
+    # الملاحظات العامة نصوص
     if not all(
         isinstance(item, str)
-        for item in general_notes
+        for item in result["general_notes"]
     ):
-        raise ValueError("بعض الملاحظات العامة غير صحيحة.")
+        raise ValueError(
+            "بعض الملاحظات العامة غير صحيحة."
+        )
 
     return {
-        "language_errors": language_errors,
-        "academic_notes": academic_notes,
-        "general_notes": general_notes
+        section: result[section]
+        for section in sections
     }
+
 
 
 # ============================================================
