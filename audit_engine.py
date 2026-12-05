@@ -366,6 +366,7 @@ def run_font_name_checks(document, active_rules):
     return results
 
 
+
 def _get_spacing_from_ppr(ppr):
     """قراءة إعداد التباعد من خصائص الفقرة أو النمط."""
     if ppr is None:
@@ -382,7 +383,7 @@ def _get_spacing_from_ppr(ppr):
         return None
 
     try:
-        line_value = int(line)
+        line_value = float(line)
     except (TypeError, ValueError):
         return None
 
@@ -400,6 +401,7 @@ def _get_spacing_from_ppr(ppr):
         "kind": "points" if line_rule == "exact" else "at_least",
         "value": line_value / 20
     }
+
 
 
 def _get_paragraph_spacing(paragraph, document):
