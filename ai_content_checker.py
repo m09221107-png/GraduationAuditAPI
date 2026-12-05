@@ -125,66 +125,115 @@ def analyze_chunk(chunk, number, total):
     return result.get("response", "").strip()
 
 
+
 def _format_gemini_result(gemini_result):
-    """تنسيق نتائج Gemini سواء اكتمل التحليل أو اكتمل جزئياً."""
+    """تنسيق جميع نتائج Gemini سواء اكتمل التحليل أو اكتمل جزئياً."""
 
     analyses = []
 
-    language_errors = gemini_result.get("language_errors") or []
-    academic_notes = gemini_result.get("academic_notes") or []
-    general_notes = gemini_result.get("general_notes") or []
+    def add_section(title, items, empty_message, fields):
+        analyses.append(f"\n{title}")
 
-    analyses.append("نتائج التدقيق اللغوي:")
+        if not items:
+            analyses.append(empty_message)
+            return
 
-    if language_errors:
-        for error in language_errors:
-            if not isinstance(error, dict):
-                continue
+        for item in items:
+            if isinstance(item, dict):
+                lines = []
 
-            analyses.append(
-                f"- النص الأصلي: {error.get('original', '')}\n"
-                f"التصحيح المقترح: {error.get('correction', '')}\n"
-                f"السبب: {error.get('reason', '')}"
-            )
-    else:
-        analyses.append("لم تُكتشف أخطاء لغوية محتملة.")
+                for label, key in fields:
+                    value = item.get(key) or ""
 
-    analyses.append("\nالملاحظات الأكاديمية:")
+                    if value:
+                        lines.append(f"{label}: {value}")
 
-    if academic_notes:
-        for note in academic_notes:
-            if not isinstance(note, dict):
-                continue
+                if lines:
+                    analyses.append("- " + "\n".join(lines))
 
-            analyses.append(
-                f"- {note.get('title', 'ملاحظة')}\n"
-                f"التوضيح: {note.get('description', '')}\n"
-                f"الاقتراح: {note.get('suggestion', '')}"
-            )
-    else:
-        analyses.append("لم تُسجل ملاحظات أكاديمية.")
+            elif isinstance(item, str) and item.strip():
+                analyses.append(f"- {item.strip()}")
 
-    analyses.append("\nملاحظات عامة:")
+    # 1. الأخطاء الإملائية والنحوية
+    add_section(
+        "الأخطاء الإملائية والنحوية:",
+        gemini_result.get("language_errors") or [],
+        "لم تُكتشف أخطاء لغوية محتملة.",
+        [
+            ("النص الأصلي", "original"),
+            ("التصحيح المقترح", "correction"),
+            ("السبب", "explanation"),
+        ],
+    )
 
-    if general_notes:
-        for note in general_notes:
-            analyses.append(f"- {note}")
-    else:
-        analyses.append("لا توجد ملاحظات عامة.")
+    # 2. أخطاء علامات الترقيم والمسافات
+    add_section(
+        "أخطاء علامات الترقيم والمسافات:",
+        gemini_result.get("punctuation_errors") or [],
+        "لم تُسجل ملاحظات في هذا القسم.",
+        [
+            ("النص الأصلي", "original"),
+            ("التعديل المقترح", "correction"),
+            ("السبب", "explanation"),
+        ],
+    )
 
-    # توضيح أن النتيجة جزئية إذا تعذر تحليل بعض الأجزاء.
+    # 3. ملاحظات المصطلحات
+    add_section(
+        "ملاحظات المصطلحات وتوحيد كتابتها:",
+        gemini_result.get("terminology_notes") or [],
+        "لم تُسجل ملاحظات على المصطلحات.",
+        [
+            ("المصطلح الأصلي", "original"),
+            ("الصيغة المقترحة", "correction"),
+            ("التوضيح", "explanation"),
+        ],
+    )
+
+    # 4. تحسينات الصياغة الأكاديمية
+    add_section(
+        "اقتراحات تحسين الصياغة الأكاديمية (اختيارية):",
+        gemini_result.get("style_suggestions") or [],
+        "لا توجد اقتراحات إضافية لتحسين الصياغة.",
+        [
+            ("الصياغة الأصلية", "original"),
+            ("الصياغة المقترحة", "correction"),
+            ("سبب الاقتراح", "explanation"),
+        ],
+    )
+
+    # 5. الملاحظات الأكاديمية
+    add_section(
+        "الملاحظات الأكاديمية:",
+        gemini_result.get("academic_notes") or [],
+        "لم تُسجل ملاحظات أكاديمية.",
+        [
+            ("العنوان", "title"),
+            ("التوضيح", "description"),
+            ("الاقتراح", "suggestion"),
+        ],
+    )
+
+    # 6. الملاحظات العامة
+    add_section(
+        "ملاحظات عامة:",
+        gemini_result.get("general_notes") or [],
+        "لا توجد ملاحظات عامة.",
+        [],
+    )
+
+    # التنبيه عند عدم اكتمال تحليل بعض الأجزاء
     if gemini_result.get("partial_success"):
         failed = gemini_result.get("failed_chunks") or []
 
-        if failed:
-            failed_text = ", ".join(map(str, failed))
-        else:
-            failed_text = "غير محددة"
+        failed_text = (
+            ", ".join(map(str, failed))
+            if failed else "غير محددة"
+        )
 
         analyses.append(
             "\nتنبيه: التحليل غير مكتمل. "
-            "تعذر تحليل الأجزاء: "
-            f"{failed_text}"
+            f"تعذر تحليل الأجزاء: {failed_text}"
         )
 
         analyses.append(
