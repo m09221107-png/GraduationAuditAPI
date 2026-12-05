@@ -818,6 +818,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # فحوصات بنية المشروع والتنسيق
     # ========================================================
 
+   
     results.extend(check_project_structure(document))
 
     checks = [
@@ -837,8 +838,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # تحديد بداية الأقسام تلقائيًا
     # ========================================================
 
-    
-section_start_paragraphs = get_section_start_paragraphs(document)
+    section_start_paragraphs = get_section_start_paragraphs(document)
 
     # ========================================================
     # ربط نتائج التدقيق بأرقام الصفحات
@@ -887,6 +887,7 @@ section_start_paragraphs = get_section_start_paragraphs(document)
         rules,
         results
     )
+
 
     results = [
         item
