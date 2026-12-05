@@ -159,16 +159,21 @@ VALID_COMPONENT_STATUSES = {
 # النتائج الافتراضية
 # ============================================================
 
+
 def _empty_result(message):
     return {
         "success": False,
         "partial_success": False,
         "message": message,
         "language_errors": [],
+        "punctuation_errors": [],
+        "terminology_notes": [],
+        "style_suggestions": [],
         "academic_notes": [],
         "general_notes": [],
         "failed_chunks": []
     }
+
 
 
 def _empty_components_result(message):
@@ -318,12 +323,34 @@ def _parse_json_response(response_text):
             )
 
     # الملاحظات العامة نصوص
-    if not all(
-        isinstance(item, str)
-        for item in result["general_notes"]
-    ):
-        raise ValueError(
-            "بعض الملاحظات العامة غير صحيحة."
+
+# توحيد الملاحظات العامة إلى نصوص
+normalized_general_notes = []
+
+for item in result["general_notes"]:
+
+    if isinstance(item, str):
+        note = item.strip()
+
+    elif isinstance(item, dict):
+        note = (
+            item.get("description")
+            or item.get("text")
+            or item.get("note")
+            or item.get("title")
+            or ""
+        )
+
+        note = str(note).strip()
+
+    else:
+        continue
+
+    if note:
+        normalized_general_notes.append(note)
+
+result["general_notes"] = normalized_general_notes
+."
         )
 
     return {
@@ -530,93 +557,84 @@ def _is_chunk_boundary_note(note):
 # تجميع النتائج وإزالة التكرار
 # ============================================================
 
-def _remove_duplicates(
-    results_by_chunk,
-    total_chunks
-):
 
-    all_language_errors = []
+def _remove_duplicates(results_by_chunk, total_chunks):
 
-    all_academic_notes = []
+    sections = [
+        "language_errors",
+        "punctuation_errors",
+        "terminology_notes",
+        "style_suggestions",
+        "academic_notes",
+        "general_notes"
+    ]
 
-    all_general_notes = []
+    all_results = {section: [] for section in sections}
 
-    for index in range(
-        1,
-        total_chunks + 1
-    ):
+    for index in range(1, total_chunks + 1):
 
         result = results_by_chunk.get(index)
 
         if not result:
             continue
 
-        all_language_errors.extend(
-            result["language_errors"]
-        )
+        for section in sections:
 
-        chunk_notes = result["academic_notes"]
+            items = result.get(section, [])
 
-        # لا نأخذ ملاحظات انقطاع النص من الأجزاء الوسيطة.
-        # نحتفظ بتقييم الجزء الأخير لأنه نهاية المشروع فعلاً.
+            if section == "academic_notes" and index < total_chunks:
+                items = [
+                    note for note in items
+                    if not _is_chunk_boundary_note(note)
+                ]
 
-        if index < total_chunks:
+            all_results[section].extend(items)
 
-            chunk_notes = [
-                note
-                for note in chunk_notes
-                if not _is_chunk_boundary_note(note)
-            ]
+    unique_results = {}
 
-        all_academic_notes.extend(chunk_notes)
+    for section in sections:
 
-        all_general_notes.extend(
-            result["general_notes"]
-        )
+        seen = set()
+        unique_results[section] = []
 
-    unique_language_errors = []
+        for item in all_results[section]:
 
-    seen_language_errors = set()
+            if isinstance(item, dict):
 
-    for item in all_language_errors:
+                if section == "academic_notes":
+                    key = (
+                        item.get("title", ""),
+                        item.get("description", "")
+                    )
+                else:
+                    key = (
+                        item.get("original", ""),
+                        item.get("correction", ""),
+                        item.get("explanation", "")
+                    )
 
-        key = (
-            item.get("original", ""),
-            item.get("correction", "")
-        )
+                # منع عرض تصحيح مطابق للنص الأصلي
+                if (
+                    section in [
+                        "language_errors",
+                        "punctuation_errors",
+                        "terminology_notes",
+                        "style_suggestions"
+                    ]
+                    and item.get("original", "").strip()
+                    == item.get("correction", "").strip()
+                ):
+                    continue
 
-        if key not in seen_language_errors:
+            else:
+                key = str(item).strip()
 
-            seen_language_errors.add(key)
+            if key not in seen:
+                seen.add(key)
+                unique_results[section].append(item)
 
-            unique_language_errors.append(item)
+    return unique_results
 
-    unique_academic_notes = []
-
-    seen_academic_notes = set()
-
-    for item in all_academic_notes:
-
-        key = (
-            item.get("title", ""),
-            item.get("description", "")
-        )
-
-        if key not in seen_academic_notes:
-
-            seen_academic_notes.add(key)
-
-            unique_academic_notes.append(item)
-
-    unique_general_notes = list(
-        dict.fromkeys(all_general_notes)
-    )
-
-    return (
-        unique_language_errors,
-        unique_academic_notes,
-        unique_general_notes
-    )
 
 
 # ============================================================
@@ -943,14 +961,18 @@ def analyze_project(text):
 
     # المرحلة الثالثة: تجميع النتائج.
 
-    (
-        language_errors,
-        academic_notes,
-        general_notes
-    ) = _remove_duplicates(
-        results_by_chunk,
-        total_chunks
-    )
+   final_results = _remove_duplicates(
+    results_by_chunk,
+    total_chunks
+)
+
+language_errors = final_results["language_errors"]
+
+punctuation_errors = final_results["punctuation_errors"]
+terminology_notes = final_results["terminology_notes"]
+style_suggestions = final_results["style_suggestions"]
+academic_notes = final_results["academic_notes"]
+general_notes = final_results["general_notes"]
 
     completed_count = len(results_by_chunk)
 
@@ -978,6 +1000,9 @@ def analyze_project(text):
                 f"نجح تحليل {completed_count} من {total_chunks} أجزاء."
             ),
             "language_errors": language_errors,
+            "punctuation_errors": punctuation_errors,
+            "terminology_notes": terminology_notes,
+            "style_suggestions": style_suggestions,
             "academic_notes": academic_notes,
             "general_notes": general_notes,
             "failed_chunks": failed_indexes
