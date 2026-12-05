@@ -31,7 +31,7 @@ from audit_engine import (
     run_font_color_checks,
     run_page_numbering_checks,
 )
-from project_structure import check_project_structure
+
 from ai_content_checker import analyze_content, analyze_components
 
 class ChatbotRequest(BaseModel):
@@ -774,6 +774,7 @@ def get_section_start_paragraphs(document):
 
 
 
+
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     document = load_docx(file_path)
@@ -785,67 +786,15 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         for paragraph in document.paragraphs
     ]
 
-    # ========================================================
-    # استخراج أرقام الصفحات الفعلية من PDF
-    # ========================================================
-
-    pdf_page_numbers, pdf_total_pages = get_pdf_page_data(
-        file_path,
-        paragraph_texts
-    )
-
-    # استخدام عدد صفحات PDF، وعند تعذر استخراجه نستخدم الاحتياط.
-    total_pages = (
-        pdf_total_pages
-        if pdf_total_pages is not None
-        else get_actual_page_count(file_path)
-    )
-
     rules = get_active_rules(db, "final_report")
 
     results = []
 
     # ========================================================
-    # التحقق من عدد صفحات المشروع
-    # ========================================================
-
-    if total_pages is None:
-
-        results.append({
-            "type": "عدد صفحات المشروع",
-            "check": "page_count",
-            "checkType": "page_count",
-            "status": "error",
-            "message": "تعذر تحديد عدد صفحات المشروع بدقة.",
-            "actualValue": None,
-        })
-
-    elif total_pages < 50 or total_pages > 100:
-
-        results.append({
-            "type": "عدد صفحات المشروع",
-            "check": "page_count",
-            "checkType": "page_count",
-            "status": "review",
-            "message": (
-                f"عدد صفحات المشروع {total_pages} صفحة؛ "
-                "يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
-            ),
-            "actualValue": total_pages,
-        })
-
-    else:
-
-        print(
-            f"عدد صفحات المشروع ضمن الحد المطلوب: {total_pages}",
-            flush=True
-        )
-
-    # ========================================================
     # فحوصات بنية المشروع والتنسيق
     # ========================================================
 
-    results.extend(check_project_structure(document))
+    
 
     checks = [
         run_font_size_checks(document, rules),
@@ -861,71 +810,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         results.extend(check_results)
 
     # ========================================================
-    # تحديد بداية الأقسام
-    # ========================================================
-
-    section_start_paragraphs = get_section_start_paragraphs(document)
-
-    # ========================================================
-    # ربط نتائج التدقيق بأرقام الصفحات
-    # ========================================================
-
-    for result in results:
-
-        paragraph_index = result.get("paragraph")
-
-        if paragraph_index is not None:
-
-            try:
-                paragraph_index = int(paragraph_index)
-
-            except (ValueError, TypeError):
-
-                result["filePage"] = None
-                continue
-
-            # فحوصات تحفظ رقم الفقرة ابتداءً من 1.
-            if result.get("check") in {
-                "font_size",
-                "font_name",
-                "line_spacing"
-            }:
-                paragraph_index -= 1
-
-            if 0 <= paragraph_index < len(paragraph_texts):
-
-                result["filePage"] = pdf_page_numbers.get(
-                    paragraph_index
-                )
-
-            else:
-
-                result["filePage"] = None
-
-        elif result.get("check") == "margins":
-
-            import re
-
-            match = re.search(
-                r"القسم\s+(\d+)",
-                result.get("message", "")
-            )
-
-            if match:
-
-                section_number = int(match.group(1))
-                section_index = section_number - 1
-
-                if 0 <= section_index < len(section_start_paragraphs):
-
-                    start_index = section_start_paragraphs[section_index]
-
-                    result["filePage"] = pdf_page_numbers.get(
-                        start_index
-                    )
-
-    # ========================================================
-    # حساب الالتزام بمعايير التنسيق فقط
+    # حساب الالتزام بمعايير التنسيق
     # ========================================================
 
     compliance = calculate_compliance_percentage(
@@ -947,11 +832,9 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
-
         content_analysis = analyze_content(paragraph_texts)
 
     except Exception as exc:
-
         content_analysis_error = str(exc)
 
         print(
@@ -968,14 +851,12 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     components_analysis_error = None
 
     try:
-
         (
             components_analysis,
             components_analysis_error
         ) = analyze_components(paragraph_texts)
 
     except Exception as exc:
-
         components_analysis_error = str(exc)
 
         print(
@@ -998,7 +879,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "filename": filename,
         "documentType": "final_report",
         "paragraphCount": paragraph_count,
-        "pageCount": total_pages,
 
         "results": results,
         "compliance": compliance,
@@ -1043,7 +923,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     student_email = profile.get("email")
 
     if student_email:
-
         email_sent = send_audit_email(
             student_email,
             filename,
@@ -1057,7 +936,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         )
 
     else:
-
         print(
             "لم يتم العثور على بريد الطالب في Firebase.",
             flush=True
@@ -1072,12 +950,12 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "auditId": audit_ref.id,
         "filename": filename,
         "paragraphCount": paragraph_count,
-        "pageCount": total_pages,
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
         "componentsAnalysisError": components_analysis_error,
     }
+
 
 
 
