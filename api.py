@@ -868,7 +868,7 @@ for result in results:
         )
 
 
-        elif result.get("check") == "margins":
+    elif result.get("check") == "margins":
             import re
 
             match = re.search(
