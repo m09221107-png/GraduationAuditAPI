@@ -845,29 +845,34 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
 
     
-for result in results:
-    paragraph_index = result.get("paragraph")
 
-    if paragraph_index is not None:
-        paragraph_index = int(paragraph_index)
+    # ========================================================
+    # ربط نتائج التدقيق بأرقام الصفحات
+    # ========================================================
 
-        # هذه الفحوصات تحفظ رقم الفقرة ابتداءً من 1،
-        # بينما فهرسة paragraph_texts تبدأ من 0.
-        if result.get("check") in {
-            "font_size",
-            "font_name",
-            "line_spacing"
-        }:
-            paragraph_index -= 1
+    for result in results:
+        paragraph_index = result.get("paragraph")
 
-        # استخدام رقم الصفحة المستخرج من PDF أولاً.
-        # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
-        result["filePage"] = pdf_page_numbers.get(
-            paragraph_index,
-            page_numbers.get(paragraph_index)
-        )
+        if paragraph_index is not None:
+            paragraph_index = int(paragraph_index)
 
-    elif result.get("check") == "margins":
+            # هذه الفحوصات تحفظ رقم الفقرة ابتداءً من 1،
+            # بينما فهرسة paragraph_texts تبدأ من 0.
+            if result.get("check") in {
+                "font_size",
+                "font_name",
+                "line_spacing"
+            }:
+                paragraph_index -= 1
+
+            # استخدام رقم الصفحة المستخرج من PDF أولاً.
+            # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
+            result["filePage"] = pdf_page_numbers.get(
+                paragraph_index,
+                page_numbers.get(paragraph_index)
+            )
+
+        elif result.get("check") == "margins":
             import re
 
             match = re.search(
@@ -887,6 +892,7 @@ for result in results:
                         start_index,
                         page_numbers.get(start_index)
                     )
+
 
     # ========================================================
 
