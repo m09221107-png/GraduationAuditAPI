@@ -867,7 +867,6 @@ for result in results:
             page_numbers.get(paragraph_index)
         )
 
-
     elif result.get("check") == "margins":
             import re
 
