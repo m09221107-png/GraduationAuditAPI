@@ -5,6 +5,7 @@ import tempfile
 import shutil
 import subprocess
 import pymupdf
+import traceback
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -850,6 +851,7 @@ def create_audit(
         except HTTPException:
             raise
         except Exception as exc:
+            traceback.print_exc()
             print("Audit failed:", repr(exc), flush=True)
             raise HTTPException(
                 status_code=500,
