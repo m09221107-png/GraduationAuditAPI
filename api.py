@@ -454,6 +454,114 @@ def get_word_page_numbers(file_path, paragraph_texts):
         )
 
         return {}
+
+def get_actual_page_count(file_path):
+    """
+    استخراج عدد الصفحات من بيانات Word المحفوظة.
+    عند عدم توفر العدد، يتم تحويل DOCX إلى PDF باستخدام LibreOffice.
+    """
+
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    # الطريقة الأولى: قراءة عدد الصفحات المحفوظ في Word.
+    try:
+        with zipfile.ZipFile(file_path, "r") as docx:
+            app_xml = docx.read("docProps/app.xml")
+            root = ET.fromstring(app_xml)
+
+            for element in root.iter():
+                if element.tag.split("}")[-1] == "Pages":
+                    value = (element.text or "").strip()
+
+                    if value.isdigit() and int(value) > 0:
+                        pages = int(value)
+
+                        print(
+                            f"عدد الصفحات المحفوظ في Word: {pages}",
+                            flush=True
+                        )
+
+                        return pages
+
+    except Exception as exc:
+        print(
+            "تعذر قراءة عدد الصفحات المحفوظ في Word:",
+            repr(exc),
+            flush=True
+        )
+
+    # الطريقة الثانية: تحويل المستند إلى PDF بواسطة LibreOffice.
+    temp_dir = None
+
+    try:
+        libreoffice = (
+            shutil.which("libreoffice")
+            or shutil.which("soffice")
+        )
+
+        if not libreoffice:
+            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
+
+        temp_dir = tempfile.mkdtemp(prefix="page_count_")
+
+        profile_dir = os.path.join(temp_dir, "lo_profile")
+        os.makedirs(profile_dir, exist_ok=True)
+
+        command = [
+            libreoffice,
+            "--headless",
+            f"-env:UserInstallation={Path(profile_dir).as_uri()}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            temp_dir,
+            file_path
+        ]
+
+        process = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=180
+        )
+
+        pdf_path = os.path.join(
+            temp_dir,
+            Path(file_path).stem + ".pdf"
+        )
+
+        if process.returncode != 0 or not os.path.isfile(pdf_path):
+            raise RuntimeError(
+                f"فشل تحويل المستند إلى PDF: {process.stderr}"
+            )
+
+        with pymupdf.open(pdf_path) as pdf:
+            pages = len(pdf)
+
+        if pages <= 0:
+            raise RuntimeError("لم يتم استخراج عدد صفحات صالح.")
+
+        print(
+            f"عدد الصفحات بعد تحويل PDF: {pages}",
+            flush=True
+        )
+
+        return pages
+
+    except Exception as exc:
+        print(
+            "تعذر حساب عدد الصفحات:",
+            repr(exc),
+            flush=True
+        )
+
+        return None
+
+    finally:
+        if temp_dir and os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        
 def get_section_start_paragraphs(document):
     """
     تحديد أول فقرة في كل قسم تلقائيًا من فواصل الأقسام في XML.
@@ -502,12 +610,17 @@ def get_section_start_paragraphs(document):
 
 
 
+
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     document = load_docx(file_path)
     paragraph_count = get_paragraph_count(document)
     paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
 
     page_numbers = get_word_page_numbers(file_path, paragraph_texts)
+
+    # حساب عدد الصفحات الفعلي بصورة مستقلة عن فواصل الصفحات.
+    total_pages = get_actual_page_count(file_path)
+
     rules = get_active_rules(db, "final_report")
     results = []
 
@@ -515,21 +628,34 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # التحقق من عدد صفحات المشروع
     # ========================================================
 
-    if page_numbers:
-        total_pages = max(page_numbers.values())
+    if total_pages is None:
+        results.append({
+            "type": "عدد صفحات المشروع",
+            "check": "page_count",
+            "checkType": "page_count",
+            "status": "error",
+            "message": "تعذر تحديد عدد صفحات المشروع بدقة.",
+            "actualValue": None,
+        })
 
-        if total_pages < 50 or total_pages > 100:
-            results.append({
-                "type": "عدد صفحات المشروع",
-                "check": "page_count",
-                "checkType": "page_count",
-                "status": "review",
-                "message": (
-                    f"عدد صفحات المشروع {total_pages} صفحة؛ "
-                    "يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
-                ),
-                "actualValue": total_pages,
-            })
+    elif total_pages < 50 or total_pages > 100:
+        results.append({
+            "type": "عدد صفحات المشروع",
+            "check": "page_count",
+            "checkType": "page_count",
+            "status": "review",
+            "message": (
+                f"عدد صفحات المشروع {total_pages} صفحة؛ "
+                "يرجى مراجعته وفق الحد المذكور في الدليل (50–100 صفحة)."
+            ),
+            "actualValue": total_pages,
+        })
+
+    else:
+        print(
+            f"عدد صفحات المشروع ضمن الحد المطلوب: {total_pages}",
+            flush=True
+        )
 
     # ========================================================
     # فحوصات بنية المشروع والتنسيق
@@ -656,6 +782,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "filename": filename,
         "documentType": "final_report",
         "paragraphCount": paragraph_count,
+        "pageCount": total_pages,
 
         # نتائج التنسيق والبنية
         "results": results,
@@ -730,11 +857,13 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "auditId": audit_ref.id,
         "filename": filename,
         "paragraphCount": paragraph_count,
+        "pageCount": total_pages,
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
         "componentsAnalysisError": components_analysis_error,
     }
+
 
 
 
