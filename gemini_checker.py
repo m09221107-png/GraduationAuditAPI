@@ -350,7 +350,6 @@ for item in result["general_notes"]:
         normalized_general_notes.append(note)
 
 result["general_notes"] = normalized_general_notes
-."
         )
 
     return {
