@@ -162,7 +162,7 @@ def _format_gemini_result(gemini_result):
         [
             ("النص الأصلي", "original"),
             ("التصحيح المقترح", "correction"),
-            ("السبب", "explanation"),
+            ("السبب", "reason"),
         ],
     )
 
@@ -174,7 +174,7 @@ def _format_gemini_result(gemini_result):
         [
             ("النص الأصلي", "original"),
             ("التعديل المقترح", "correction"),
-            ("السبب", "explanation"),
+            ("السبب", "reason"),
         ],
     )
 
@@ -186,7 +186,7 @@ def _format_gemini_result(gemini_result):
         [
             ("المصطلح الأصلي", "original"),
             ("الصيغة المقترحة", "correction"),
-            ("التوضيح", "explanation"),
+            ("التوضيح", "reason"),
         ],
     )
 
@@ -198,7 +198,7 @@ def _format_gemini_result(gemini_result):
         [
             ("الصياغة الأصلية", "original"),
             ("الصياغة المقترحة", "correction"),
-            ("سبب الاقتراح", "explanation"),
+            ("سبب الاقتراح", "reason"),
         ],
     )
 
