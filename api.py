@@ -563,10 +563,11 @@ def get_actual_page_count(file_path):
             shutil.rmtree(temp_dir, ignore_errors=True)
             
 
+
 def get_pdf_page_data(file_path, paragraph_texts):
     """
-    تحويل ملف DOCX إلى PDF، واستخراج رقم الصفحة لكل فقرة
-    اعتمادًا على النص الموجود فعليًا في صفحات PDF.
+    تحويل DOCX إلى PDF داخليًا، وتحديد الصفحة الفعلية
+    التي تبدأ فيها الفقرة اعتمادًا على عدة مقاطع نصية.
     """
 
     import re
@@ -580,11 +581,17 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         text = unicodedata.normalize("NFKC", text)
 
-        # إزالة التشكيل والتطويل.
         text = re.sub(r"[\u064B-\u065F\u0670ـ]", "", text)
 
-        # إزالة المسافات والأسطر لتسهيل المطابقة.
-        text = re.sub(r"\s+", "", text)
+        # توحيد أشكال الألف والياء.
+        text = re.sub(r"[أإآٱ]", "ا", text)
+        text = text.replace("ى", "ي")
+
+        # إزالة علامات الاتجاه والمحارف غير المرئية.
+        text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", text)
+
+        # الاحتفاظ بالحروف والأرقام فقط.
+        text = re.sub(r"[^\w]", "", text, flags=re.UNICODE)
 
         return text
 
@@ -639,67 +646,55 @@ def get_pdf_page_data(file_path, paragraph_texts):
                 for page in pdf
             ]
 
-            print("\n===== PDF PAGE DEBUG =====", flush=True)
-
-            for i, page_text in enumerate(page_texts):
-                print(
-                    f"PDF PAGE {i + 1}: {page_text[:250]}",
-                    flush=True
-                )
-
-            print("===== END PDF PAGE DEBUG =====\n", flush=True)
-
         page_numbers = {}
         last_page_index = 0
 
         for paragraph_index, paragraph_text in enumerate(paragraph_texts):
 
-            normalized_paragraph = normalize_text(paragraph_text)
+            normalized = normalize_text(paragraph_text)
 
-            if not normalized_paragraph:
+            if len(normalized) < 15:
                 continue
 
-            found_page = None
+            # أخذ مقاطع متعددة من بداية الفقرة.
+            anchors = []
 
-            # البحث عن الفقرة كاملة أولاً.
+            if len(normalized) <= 80:
+                anchors.append(normalized)
+            else:
+                anchors.append(normalized[:45])
+                anchors.append(normalized[20:65])
+                anchors.append(normalized[40:85])
+
+            anchors = [
+                anchor for anchor in anchors
+                if len(anchor) >= 15
+            ]
+
+            best_page = None
+            best_score = 0
+
             for page_index in range(
                 last_page_index,
                 len(page_texts)
             ):
-                if normalized_paragraph in page_texts[page_index]:
-                    found_page = page_index
-                    break
 
-            # إذا كانت الفقرة طويلة وموزعة بين صفحتين،
-            # نبحث عن بدايتها لتحديد صفحة بدايتها.
-            if found_page is None and len(normalized_paragraph) >= 60:
+                page_text = page_texts[page_index]
 
-                paragraph_prefix = normalized_paragraph[:60]
+                score = sum(
+                    1 for anchor in anchors
+                    if anchor in page_text
+                )
 
-                for page_index in range(
-                    last_page_index,
-                    len(page_texts)
-                ):
-                    if paragraph_prefix in page_texts[page_index]:
-                        found_page = page_index
-                        break
+                if score > best_score:
+                    best_score = score
+                    best_page = page_index
 
-            if found_page is not None:
-                page_numbers[paragraph_index] = found_page + 1
+            if best_page is not None and best_score > 0:
 
-                if paragraph_index == 124:
-                    print(
-                        "PAGE DEBUG:",
-                        {
-                            "paragraph_index": paragraph_index,
-                            "paragraph_text": paragraph_text[:120],
-                            "found_page": found_page + 1,
-                            "total_pages": total_pages
-                        },
-                        flush=True
-                    )
+                page_numbers[paragraph_index] = best_page + 1
 
-                last_page_index = found_page
+                last_page_index = best_page
 
         print(
             f"تم تحديد صفحات {len(page_numbers)} فقرة "
@@ -728,6 +723,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
         
 def get_section_start_paragraphs(document):
     """
@@ -777,24 +773,28 @@ def get_section_start_paragraphs(document):
 
 
 
-def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
-    document = load_docx(file_path)
-    paragraph_count = get_paragraph_count(document)
-    paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
 
-    # تحديد صفحات الفقرات وإجمالي الصفحات باستخدام PDF.
+def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
+
+    document = load_docx(file_path)
+
+    paragraph_count = get_paragraph_count(document)
+
+    paragraph_texts = [
+        paragraph.text
+        for paragraph in document.paragraphs
+    ]
+
+    # ========================================================
+    # استخراج أرقام الصفحات الفعلية من PDF
+    # ========================================================
+
     pdf_page_numbers, pdf_total_pages = get_pdf_page_data(
         file_path,
         paragraph_texts
     )
 
-    # الاحتفاظ بالطريقة القديمة كخطة احتياطية عند تعذر استخراج PDF.
-    page_numbers = get_word_page_numbers(
-        file_path,
-        paragraph_texts
-    )
-
-    # استخدام عدد صفحات PDF، وعند تعذره نستخدم الطريقة السابقة.
+    # استخدام عدد صفحات PDF، وعند تعذر استخراجه نستخدم الاحتياط.
     total_pages = (
         pdf_total_pages
         if pdf_total_pages is not None
@@ -802,6 +802,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     )
 
     rules = get_active_rules(db, "final_report")
+
     results = []
 
     # ========================================================
@@ -809,6 +810,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
 
     if total_pages is None:
+
         results.append({
             "type": "عدد صفحات المشروع",
             "check": "page_count",
@@ -819,6 +821,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         })
 
     elif total_pages < 50 or total_pages > 100:
+
         results.append({
             "type": "عدد صفحات المشروع",
             "check": "page_count",
@@ -832,6 +835,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         })
 
     else:
+
         print(
             f"عدد صفحات المشروع ضمن الحد المطلوب: {total_pages}",
             flush=True
@@ -841,7 +845,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # فحوصات بنية المشروع والتنسيق
     # ========================================================
 
-   
     results.extend(check_project_structure(document))
 
     checks = [
@@ -858,7 +861,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         results.extend(check_results)
 
     # ========================================================
-    # تحديد بداية الأقسام تلقائيًا
+    # تحديد بداية الأقسام
     # ========================================================
 
     section_start_paragraphs = get_section_start_paragraphs(document)
@@ -867,20 +870,21 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ربط نتائج التدقيق بأرقام الصفحات
     # ========================================================
 
-    
-
-    # ========================================================
-    # ربط نتائج التدقيق بأرقام الصفحات
-    # ========================================================
-
     for result in results:
+
         paragraph_index = result.get("paragraph")
 
         if paragraph_index is not None:
-            paragraph_index = int(paragraph_index)
 
-            # هذه الفحوصات تحفظ رقم الفقرة ابتداءً من 1،
-            # بينما فهرسة paragraph_texts تبدأ من 0.
+            try:
+                paragraph_index = int(paragraph_index)
+
+            except (ValueError, TypeError):
+
+                result["filePage"] = None
+                continue
+
+            # فحوصات تحفظ رقم الفقرة ابتداءً من 1.
             if result.get("check") in {
                 "font_size",
                 "font_name",
@@ -888,14 +892,18 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
             }:
                 paragraph_index -= 1
 
-            # استخدام رقم الصفحة المستخرج من PDF أولاً.
-            # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
-            result["filePage"] = pdf_page_numbers.get(
-                paragraph_index,
-                page_numbers.get(paragraph_index)
-            )
+            if 0 <= paragraph_index < len(paragraph_texts):
+
+                result["filePage"] = pdf_page_numbers.get(
+                    paragraph_index
+                )
+
+            else:
+
+                result["filePage"] = None
 
         elif result.get("check") == "margins":
+
             import re
 
             match = re.search(
@@ -904,21 +912,19 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
             )
 
             if match:
+
                 section_number = int(match.group(1))
                 section_index = section_number - 1
 
                 if 0 <= section_index < len(section_start_paragraphs):
+
                     start_index = section_start_paragraphs[section_index]
 
-                    # استخدام PDF أولاً، ثم الطريقة القديمة كاحتياط.
                     result["filePage"] = pdf_page_numbers.get(
-                        start_index,
-                        page_numbers.get(start_index)
+                        start_index
                     )
 
-
     # ========================================================
-
     # حساب الالتزام بمعايير التنسيق فقط
     # ========================================================
 
@@ -926,7 +932,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         rules,
         results
     )
-
 
     results = [
         item
@@ -942,9 +947,11 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
+
         content_analysis = analyze_content(paragraph_texts)
 
     except Exception as exc:
+
         content_analysis_error = str(exc)
 
         print(
@@ -954,19 +961,21 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         )
 
     # ========================================================
-    # فحص مكونات المشروع بواسطة Gemini بشكل مستقل
+    # فحص مكونات المشروع بواسطة Gemini
     # ========================================================
 
     components_analysis = None
     components_analysis_error = None
 
     try:
+
         (
             components_analysis,
             components_analysis_error
         ) = analyze_components(paragraph_texts)
 
     except Exception as exc:
+
         components_analysis_error = str(exc)
 
         print(
@@ -980,6 +989,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
 
     audit_ref = db.collection("audits").document()
+
     created_at = datetime.now(timezone.utc)
 
     audit_data = {
@@ -1033,6 +1043,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     student_email = profile.get("email")
 
     if student_email:
+
         email_sent = send_audit_email(
             student_email,
             filename,
@@ -1046,6 +1057,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         )
 
     else:
+
         print(
             "لم يتم العثور على بريد الطالب في Firebase.",
             flush=True
@@ -1066,6 +1078,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "contentAnalysisError": content_analysis_error,
         "componentsAnalysisError": components_analysis_error,
     }
+
 
 
 
