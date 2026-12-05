@@ -596,6 +596,7 @@ def _is_chunk_boundary_note(note):
 # ============================================================
 
 
+
 def _remove_duplicates(results_by_chunk, total_chunks):
 
     sections = [
@@ -607,8 +608,12 @@ def _remove_duplicates(results_by_chunk, total_chunks):
         "general_notes"
     ]
 
-    all_results = {section: [] for section in sections}
+    all_results = {
+        section: []
+        for section in sections
+    }
 
+    # جمع نتائج جميع الأجزاء
     for index in range(1, total_chunks + 1):
 
         result = results_by_chunk.get(index)
@@ -628,6 +633,7 @@ def _remove_duplicates(results_by_chunk, total_chunks):
 
             all_results[section].extend(items)
 
+    # إزالة التكرار مع الاحتفاظ بسبب كل ملاحظة
     unique_results = {}
 
     for section in sections:
@@ -640,53 +646,74 @@ def _remove_duplicates(results_by_chunk, total_chunks):
             if isinstance(item, dict):
 
                 if section == "academic_notes":
+
                     key = (
                         item.get("title", ""),
-                        item.get("description", "")
+                        item.get("description", ""),
+                        item.get("suggestion", "")
                     )
+
                 else:
-                    key = (
-                        item.get("original", ""),
-                        item.get("correction", ""),
-                        item.get("explanation", "")
-                    )
 
-                # منع عرض تصحيح مطابق للنص الأصلي
-                if section in [
-                    "language_errors",
-                    "punctuation_errors",
-                    "terminology_notes",
-                    "style_suggestions"
-                ]:
-                    original = re.sub(
-                       r"\s+",
-                       " ",
-                       str(item.get("original", "")).strip()
-                    )
-
-                correction = re.sub(
-                    r"\s+",
-                    " ",
-                    str(
-                        item.get("correction")
-                        or item.get("correction", "")
+                    original = str(
+                        item.get("original", "")
                     ).strip()
-                )
 
-                if original and original == correction:
-                    continue
+                    correction = str(
+                        item.get("correction", "")
+                    ).strip()
+
+                    reason = str(
+                        item.get("reason")
+                        or item.get("explanation")
+                        or ""
+                    ).strip()
+
+                    key = (
+                        original,
+                        correction,
+                        reason
+                    )
+
+                    # تجاهل التصحيحات التي لا تغير النص
+                    if section in [
+                        "language_errors",
+                        "punctuation_errors",
+                        "terminology_notes",
+                        "style_suggestions"
+                    ]:
+
+                        normalized_original = re.sub(
+                            r"\s+",
+                            " ",
+                            original
+                        )
+
+                        normalized_correction = re.sub(
+                            r"\s+",
+                            " ",
+                            correction
+                        )
+
+                        if (
+                            normalized_original
+                            and normalized_original
+                            == normalized_correction
+                        ):
+                            continue
 
             else:
+
                 key = str(item).strip()
 
             if key not in seen:
+
                 seen.add(key)
+
+                # الاحتفاظ بالعنصر كاملاً، بما فيه reason
                 unique_results[section].append(item)
 
     return unique_results
-
-
-
 # ============================================================
 # تحليل جزء واحد باستخدام Gemini
 # ============================================================
