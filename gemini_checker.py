@@ -507,8 +507,30 @@ def _build_prompt(chunk, chunk_index, total_chunks):
         {{
             "original": "النص الأصلي",
             "correction": "التصحيح المقترح",
-            "reason": "سبب التصحيح",
+            "reason": "سبب الخطأ والتصحيح",
             "confidence": "high"
+        }}
+    ],
+    "punctuation_errors": [
+        {{
+            "original": "النص الأصلي",
+            "correction": "التصحيح المقترح",
+            "reason": "سبب الخطأ والتصحيح",
+            "confidence": "high"
+        }}
+    ],
+    "terminology_notes": [
+        {{
+            "original": "المصطلح الأصلي",
+            "correction": "المصطلح المقترح",
+            "reason": "سبب توحيد المصطلح"
+        }}
+    ],
+    "style_suggestions": [
+        {{
+            "original": "الصياغة الأصلية",
+            "correction": "الصياغة المقترحة",
+            "reason": "سبب اقتراح تحسين الصياغة"
         }}
     ],
     "academic_notes": [
@@ -630,16 +652,28 @@ def _remove_duplicates(results_by_chunk, total_chunks):
                     )
 
                 # منع عرض تصحيح مطابق للنص الأصلي
-                if (
-                    section in [
-                        "language_errors",
-                        "punctuation_errors",
-                        "terminology_notes",
-                        "style_suggestions"
-                    ]
-                    and item.get("original", "").strip()
-                    == item.get("correction", "").strip()
-                ):
+                if section in [
+                    "language_errors",
+                    "punctuation_errors",
+                    "terminology_notes",
+                    "style_suggestions"
+                ]:
+                    original = re.sub(
+                       r"\s+",
+                       " ",
+                       str(item.get("original", "")).strip()
+                    )
+
+                correction = re.sub(
+                    r"\s+",
+                    " ",
+                    str(
+                        item.get("correction")
+                        or item.get("correction", "")
+                    ).strip()
+                )
+
+                if original and original == correction:
                     continue
 
             else:
@@ -1043,13 +1077,19 @@ def analyze_project(text):
     )
 
     return {
-        "success": True,
-        "partial_success": False,
-        "message": "اكتمل تحليل جميع أجزاء المشروع بنجاح.",
-        "language_errors": language_errors,
-        "academic_notes": academic_notes,
-        "general_notes": general_notes,
-        "failed_chunks": []
+    "success": True,
+    "partial_success": False,
+    "message": "اكتمل تحليل جميع أجزاء المشروع بنجاح.",
+
+    "language_errors": language_errors,
+    "punctuation_errors": punctuation_errors,
+    "terminology_notes": terminology_notes,
+    "style_suggestions": style_suggestions,
+
+    "academic_notes": academic_notes,
+    "general_notes": general_notes,
+
+    "failed_chunks": []
     }
 
 
