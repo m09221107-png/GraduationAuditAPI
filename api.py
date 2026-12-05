@@ -676,6 +676,19 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
             if found_page is not None:
                 page_numbers[paragraph_index] = found_page + 1
+
+                if paragraph_index == 124:
+                    print(
+                        "PAGE DEBUG:",
+                        {
+                            "paragraph_index": paragraph_index,
+                            "paragraph_text": paragraph_text[:120],
+                            "found_page": found_page + 1,
+                            "total_pages": total_pages
+                        },
+                        flush=True
+                    )
+
                 last_page_index = found_page
 
         print(
