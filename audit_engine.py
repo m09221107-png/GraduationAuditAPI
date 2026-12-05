@@ -822,8 +822,9 @@ def run_paper_size_checks(document, rules):
 
 
 
+
 def run_font_color_checks(document, rules):
-    """فحص لون النص: الأسود للنص العادي، والأزرق للروابط."""
+    """فحص لون النص: قبول الأسود ودرجاته الداكنة، ورفض الألوان الأخرى."""
 
     from docx.oxml.ns import qn
 
@@ -837,9 +838,9 @@ def run_font_color_checks(document, rules):
     if not color_rules:
         return results
 
-    expected_color = "000000"
-
     def get_run_color(run):
+        """استخراج لون النص من التنسيق المباشر أو النمط."""
+
         r_pr = run._element.rPr
 
         if r_pr is not None:
@@ -848,15 +849,15 @@ def run_font_color_checks(document, rules):
             if color_element is not None:
                 color_value = color_element.get(qn("w:val"))
 
-                if color_value and color_value.lower() != "auto":
+                if color_value:
+                    if color_value.lower() == "auto":
+                        return "000000"
+
                     if len(color_value) == 6:
                         return color_value.upper()
 
                 if color_element.get(qn("w:themeColor")):
                     return None
-
-                if color_value == "auto":
-                    return "000000"
 
         try:
             color = run.font.color
@@ -866,6 +867,7 @@ def run_font_color_checks(document, rules):
 
             if color.type is not None:
                 return None
+
         except (AttributeError, ValueError):
             pass
 
@@ -882,10 +884,31 @@ def run_font_color_checks(document, rules):
                     return None
 
                 style = style.base_style
+
             except (AttributeError, ValueError):
                 break
 
         return "000000"
+
+    def is_black_shade(color):
+        """قبول الأسود ودرجات الرمادي الداكن القريبة منه."""
+
+        if not color or len(color) != 6:
+            return False
+
+        try:
+            red = int(color[0:2], 16)
+            green = int(color[2:4], 16)
+            blue = int(color[4:6], 16)
+
+            # قبول الدرجات الداكنة المحايدة القريبة من الأسود.
+            return (
+                max(red, green, blue) <= 85
+                and max(red, green, blue) - min(red, green, blue) <= 12
+            )
+
+        except ValueError:
+            return False
 
     def is_hyperlink(run):
         element = run._element
@@ -894,16 +917,17 @@ def run_font_color_checks(document, rules):
         while parent is not None:
             if parent.tag == qn("w:hyperlink"):
                 return True
+
             parent = parent.getparent()
 
         return False
 
     for rule in color_rules:
+
         rule_id = rule.get("ruleId") or rule.get("id")
 
-        reported_paragraphs = set()
-
         for paragraph_index, paragraph in enumerate(document.paragraphs):
+
             paragraph_text = paragraph.text.strip()
 
             if not paragraph_text:
@@ -913,40 +937,40 @@ def run_font_color_checks(document, rules):
             unknown_color = False
 
             for run in paragraph.runs:
+
                 if not run.text.strip():
                     continue
-
-                actual_color = get_run_color(run)
 
                 if is_hyperlink(run):
                     continue
 
+                actual_color = get_run_color(run)
+
                 if actual_color is None:
                     unknown_color = True
-                elif actual_color != expected_color:
+
+                elif not is_black_shade(actual_color):
                     wrong_colors.add(actual_color)
 
             if not wrong_colors and not unknown_color:
                 continue
 
-            if paragraph_index in reported_paragraphs:
-                continue
-
-            reported_paragraphs.add(paragraph_index)
-
             if wrong_colors:
+
                 colors_text = "، ".join(
-                    f"#{color}" for color in sorted(wrong_colors)
+                    f"#{color}"
+                    for color in sorted(wrong_colors)
                 )
 
                 message = (
                     f"لون النص في الفقرة {paragraph_index + 1} "
-                    f"هو {colors_text} بدلًا من #000000."
+                    f"هو {colors_text}، والمطلوب الأسود أو إحدى درجاته."
                 )
 
                 status = "warning"
 
             else:
+
                 message = (
                     f"تعذر تحديد لون النص في الفقرة "
                     f"{paragraph_index + 1} بدقة."
@@ -966,7 +990,6 @@ def run_font_color_checks(document, rules):
             })
 
     return results
-
 
 
 def run_page_numbering_checks(document, rules, file_path):
