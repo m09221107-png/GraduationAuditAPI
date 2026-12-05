@@ -561,6 +561,150 @@ def get_actual_page_count(file_path):
     finally:
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+            
+
+def get_pdf_page_data(file_path, paragraph_texts):
+    """
+    تحويل ملف DOCX إلى PDF، واستخراج رقم الصفحة لكل فقرة
+    اعتمادًا على النص الموجود فعليًا في صفحات PDF.
+    """
+
+    import re
+    import unicodedata
+
+    temp_dir = None
+
+    def normalize_text(text):
+        if not text:
+            return ""
+
+        text = unicodedata.normalize("NFKC", text)
+
+        # إزالة التشكيل والتطويل.
+        text = re.sub(r"[\u064B-\u065F\u0670ـ]", "", text)
+
+        # إزالة المسافات والأسطر لتسهيل المطابقة.
+        text = re.sub(r"\s+", "", text)
+
+        return text
+
+    try:
+        libreoffice = (
+            shutil.which("libreoffice")
+            or shutil.which("soffice")
+        )
+
+        if not libreoffice:
+            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
+
+        temp_dir = tempfile.mkdtemp(prefix="paragraph_pages_")
+
+        profile_dir = os.path.join(temp_dir, "lo_profile")
+        os.makedirs(profile_dir, exist_ok=True)
+
+        command = [
+            libreoffice,
+            "--headless",
+            f"-env:UserInstallation={Path(profile_dir).as_uri()}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            temp_dir,
+            file_path
+        ]
+
+        process = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=180
+        )
+
+        pdf_path = os.path.join(
+            temp_dir,
+            Path(file_path).stem + ".pdf"
+        )
+
+        if process.returncode != 0 or not os.path.isfile(pdf_path):
+            raise RuntimeError(
+                f"فشل تحويل المستند إلى PDF: {process.stderr}"
+            )
+
+        with pymupdf.open(pdf_path) as pdf:
+
+            total_pages = len(pdf)
+
+            page_texts = [
+                normalize_text(page.get_text("text"))
+                for page in pdf
+            ]
+
+        page_numbers = {}
+        last_page_index = 0
+
+        for paragraph_index, paragraph_text in enumerate(paragraph_texts):
+
+            normalized_paragraph = normalize_text(paragraph_text)
+
+            if not normalized_paragraph:
+                continue
+
+            found_page = None
+
+            # البحث عن الفقرة كاملة أولاً.
+            for page_index in range(
+                last_page_index,
+                len(page_texts)
+            ):
+                if normalized_paragraph in page_texts[page_index]:
+                    found_page = page_index
+                    break
+
+            # إذا كانت الفقرة طويلة وموزعة بين صفحتين،
+            # نبحث عن بدايتها لتحديد صفحة بدايتها.
+            if found_page is None and len(normalized_paragraph) >= 60:
+
+                paragraph_prefix = normalized_paragraph[:60]
+
+                for page_index in range(
+                    last_page_index,
+                    len(page_texts)
+                ):
+                    if paragraph_prefix in page_texts[page_index]:
+                        found_page = page_index
+                        break
+
+            if found_page is not None:
+                page_numbers[paragraph_index] = found_page + 1
+                last_page_index = found_page
+
+        print(
+            f"تم تحديد صفحات {len(page_numbers)} فقرة "
+            f"من أصل {len(paragraph_texts)} باستخدام PDF.",
+            flush=True
+        )
+
+        print(
+            f"إجمالي صفحات PDF: {total_pages}",
+            flush=True
+        )
+
+        return page_numbers, total_pages
+
+    except Exception as exc:
+
+        print(
+            "تعذر تحديد صفحات الفقرات باستخدام PDF:",
+            repr(exc),
+            flush=True
+        )
+
+        return {}, None
+
+    finally:
+
+        if temp_dir and os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
         
 def get_section_start_paragraphs(document):
     """
@@ -616,11 +760,24 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     paragraph_count = get_paragraph_count(document)
     paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
 
-    page_numbers = get_word_page_numbers(file_path, paragraph_texts)
+# تحديد صفحات الفقرات وإجمالي الصفحات باستخدام PDF.
+pdf_page_numbers, pdf_total_pages = get_pdf_page_data(
+    file_path,
+    paragraph_texts
+)
 
-    # حساب عدد الصفحات الفعلي بصورة مستقلة عن فواصل الصفحات.
-    total_pages = get_actual_page_count(file_path)
+# الاحتفاظ بالطريقة القديمة كخطة احتياطية عند تعذر استخراج PDF.
+page_numbers = get_word_page_numbers(
+    file_path,
+    paragraph_texts
+)
 
+# استخدام عدد صفحات PDF، وعند تعذره نستخدم الطريقة السابقة.
+total_pages = (
+    pdf_total_pages
+    if pdf_total_pages is not None
+    else get_actual_page_count(file_path)
+)
     rules = get_active_rules(db, "final_report")
     results = []
 
@@ -686,13 +843,18 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ربط نتائج التدقيق بأرقام الصفحات التقديرية
     # ========================================================
 
-    for result in results:
-        paragraph_index = result.get("paragraph")
+for result in results:
+    paragraph_index = result.get("paragraph")
 
-        if paragraph_index is not None:
-            result["filePage"] = page_numbers.get(
-                int(paragraph_index)
-            )
+    if paragraph_index is not None:
+        paragraph_index = int(paragraph_index)
+
+        # استخدام رقم الصفحة المستخرج من PDF أولاً.
+        # عند تعذر المطابقة نستخدم الرقم التقديري القديم.
+        result["filePage"] = pdf_page_numbers.get(
+            paragraph_index,
+            page_numbers.get(paragraph_index)
+        )
 
         elif result.get("check") == "margins":
             import re
