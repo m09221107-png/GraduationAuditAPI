@@ -333,7 +333,7 @@ def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool
 
 
 def check_font_size(document, expected_size):
-    """فحص حجم النص الأساسي مع دعم w:szCs وتجنب تكرار نفس المخالفة للفقرة."""
+    """فحص حجم النص الأساسي مع استثناء عناوين الفصول."""
     results = []
 
     try:
@@ -358,12 +358,15 @@ def check_font_size(document, expected_size):
         "الفصل الخامس",
     )
 
-    for paragraph_index, paragraph in enumerate(document.paragraphs, start=1):
+    for paragraph_index, paragraph in enumerate(
+        document.paragraphs, start=1
+    ):
         paragraph_text = paragraph.text.strip()
 
         if not paragraph_text:
             continue
 
+        # توحيد المسافات قبل مقارنة عناوين الفصول.
         normalized_text = (
             paragraph_text.replace(" ", "")
             .replace("ـ", "")
@@ -375,24 +378,19 @@ def check_font_size(document, expected_size):
             for title in chapter_titles
         )
 
-        if any(normalized_text.startswith(title) for title in normalized_titles):
+        if any(
+            normalized_text.startswith(title)
+            for title in normalized_titles
+        ):
             continue
-
-        arabic_chars = len(re.findall(r"[\u0600-\u06FF]", paragraph_text))
-        latin_chars = len(re.findall(r"[A-Za-z]", paragraph_text))
-        paragraph_is_arabic = arabic_chars >= latin_chars
 
         incorrect_sizes = set()
 
         for run in paragraph.runs:
-            if not run.text.strip():
+            if not run.text.strip() or run.font.size is None:
                 continue
 
-            actual_size = _get_effective_font_size(
-                run, paragraph, document, paragraph_is_arabic
-            )
-            if actual_size is None:
-                continue
+            actual_size = run.font.size.pt
 
             if abs(actual_size - expected_size) > 0.01:
                 incorrect_sizes.add(actual_size)
@@ -407,12 +405,11 @@ def check_font_size(document, expected_size):
                 "actual": actual_size,
                 "message": (
                     f"حجم الخط في الفقرة {paragraph_index} "
-                    f"هو {actual_size:g} بدلًا من {expected_size:g}."
+                    f"هو {actual_size} بدلًا من {expected_size}."
                 )
             })
 
     return results
-
 
 def run_font_size_checks(document, active_rules):
     """تنفيذ فحوصات حجم الخط وفق المعايير المفعّلة."""
