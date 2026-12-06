@@ -2,7 +2,147 @@
 from docx import Document
 from docx.oxml.ns import qn
 
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+from pathlib import Path
+import fitz  # PyMuPDF
 
+
+def _normalize_for_match(text: str) -> str:
+    """تطبيع النص العربي والإنجليزي لمطابقة فقرات Word مع صفحات PDF بدقة."""
+    if not text:
+        return ""
+    # تحويل أشكال العرض العربية (Presentation Forms) إلى أحرف قياسية
+    text = unicodedata.normalize("NFKC", text)
+    # إزالة التشكيل والتطويل
+    text = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", text)
+    text = re.sub(r"[أإآ]", "ا", text)
+    text = text.replace("ة", "ه").replace("ى", "ي")
+    # الإبقاء على الحروف والأرقام فقط لتفادي فروق علامات الترقيم والمسافات
+    text = re.sub(r"[^\w\u0600-\u06FF]+", "", text)
+    return text.lower()
+
+
+def convert_docx_to_pdf(docx_path: str, output_dir: str) -> str:
+    """تحويل ملف Word إلى PDF عبر LibreOffice في الوضع الخفي."""
+    soffice_cmd = (
+        shutil.which("soffice")
+        or shutil.which("libreoffice")
+        or r"C:\Program Files\LibreOffice\program\soffice.exe"
+    )
+    if not soffice_cmd or (not os.path.exists(soffice_cmd) and shutil.which(soffice_cmd) is None):
+        raise RuntimeError("برنامج LibreOffice غير مثبت أو غير مضاف إلى PATH.")
+
+    subprocess.run(
+        [
+            soffice_cmd,
+            "--headless",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            output_dir,
+            docx_path,
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=120,
+    )
+
+    pdf_path = os.path.join(output_dir, Path(docx_path).stem + ".pdf")
+    if not os.path.exists(pdf_path):
+        raise RuntimeError("فشل إنشاء ملف PDF من مستند Word.")
+    return pdf_path
+
+
+def extract_pdf_layout(document, docx_path: str) -> dict:
+    """
+    تحويل المستند إلى PDF مؤقت وإرجاع:
+    - total_pages: عدد الصفحات الحقيقي 100%
+    - paragraph_page_map: قاموس {رقم_الفقرة_بدءاً_من_1: رقم_الصفحة}
+    - pages_data: قائمة الصفحات بنصوصها (جاهزة للتدقيق اللغوي عبر Gemini وتحليل المكونات)
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pdf_path = convert_docx_to_pdf(docx_path, tmp_dir)
+        pdf_doc = fitz.open(pdf_path)
+
+        total_pages = len(pdf_doc)
+        pages_data = []
+        normalized_pages = []
+
+        for idx in range(total_pages):
+            page_text = pdf_doc[idx].get_text("text") or ""
+            pages_data.append({
+                "page": idx + 1,
+                "text": page_text.strip(),
+            })
+            normalized_pages.append(_normalize_for_match(page_text))
+
+        pdf_doc.close()
+
+    # بناء خريطة ربط كل فقرة في Word برقم صفحتها في PDF بالتسلسل
+    paragraph_page_map = {}
+    current_page = 1
+
+    for p_idx, paragraph in enumerate(document.paragraphs, start=1):
+        norm_p = _normalize_for_match(paragraph.text)
+
+        if not norm_p:
+            paragraph_page_map[p_idx] = current_page
+            continue
+
+        # نأخذ عينة من بداية الفقرة للمطابقة (لتجنب مشكلة انقسام الفقرة على صفحتين)
+        probe = norm_p[:45] if len(norm_p) >= 12 else norm_p
+        found_page = None
+
+        # البحث أولاً في نافذة قريبة (الصفحة الحالية + 5 صفحات تالية) لمنع القفز الخاطئ
+        window_end = min(total_pages, current_page + 5)
+        for page_num in range(current_page, window_end + 1):
+            if probe in normalized_pages[page_num - 1]:
+                found_page = page_num
+                break
+
+        # إذا لم يُعثر عليه في النافذة القريبة (مثلاً بسبب صفحات صور أو جداول)، نوسّع البحث للأمام
+        if found_page is None and len(probe) >= 10:
+            for page_num in range(window_end + 1, total_pages + 1):
+                if probe in normalized_pages[page_num - 1]:
+                    found_page = page_num
+                    break
+
+        if found_page is not None:
+            current_page = found_page
+
+        paragraph_page_map[p_idx] = current_page
+
+    return {
+        "total_pages": total_pages,
+        "paragraph_page_map": paragraph_page_map,
+        "pages_data": pages_data,
+    }
+
+
+def attach_page_numbers(results: list, paragraph_page_map: dict) -> list:
+    """إرفاق رقم الصفحة الفعلي بكل نتيجة تدقيق وتحديث نص الرسالة."""
+    if not paragraph_page_map:
+        return results
+
+    for item in results:
+        p_num = item.get("paragraph")
+        if p_num is not None and p_num in paragraph_page_map:
+            page_num = paragraph_page_map[p_num]
+            item["page"] = page_num
+
+            msg = item.get("message", "")
+            if msg and f"صفحة {page_num}" not in msg and f"الصفحة {page_num}" not in msg:
+                item["message"] = f"(صفحة {page_num}) {msg}"
+        else:
+            item.setdefault("page", None)
+
+    return results
 def load_docx(file_stream):
     """قراءة ملف Word وإرجاع المستند."""
     return Document(file_stream)
@@ -41,7 +181,51 @@ def get_active_rules(db, document_type):
 
     return active_rules
 
+def _extract_size_from_rpr(rpr, is_arabic: bool):
+    """قراءة حجم الخط بالنقاط من خصائص rPr مع دعم النص العربي w:szCs."""
+    if rpr is None:
+        return None
+    tags = (qn("w:szCs"), qn("w:sz")) if is_arabic else (qn("w:sz"), qn("w:szCs"))
+    for tag in tags:
+        el = rpr.find(tag)
+        if el is not None:
+            val = el.get(qn("w:val"))
+            if val:
+                try:
+                    return float(val) / 2.0  # في Word القيمة تُخزّن بنصف نقطة
+                except ValueError:
+                    pass
+    return None
 
+
+def _get_effective_font_size(run, paragraph, document):
+    """استخراج حجم الخط الفعلي للـ run (المباشر ثم النمط ثم الإعداد الافتراضي)."""
+    is_arabic = bool(re.search(r"[\u0600-\u06FF]", run.text or ""))
+
+    # 1. التنسيق المباشر على الـ run
+    size = _extract_size_from_rpr(run._element.rPr, is_arabic)
+    if size is not None:
+        return size
+
+    # 2. نمط الفقرة والأنماط التي يرث منها
+    style = paragraph.style
+    visited = set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id)
+        size = _extract_size_from_rpr(style._element.find(qn("w:rPr")), is_arabic)
+        if size is not None:
+            return size
+        style = style.base_style
+
+    # 3. الإعداد الافتراضي للمستند (docDefaults)
+    doc_defaults = document.styles.element.find(qn("w:docDefaults"))
+    if doc_defaults is not None:
+        rpr_default = doc_defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
+        size = _extract_size_from_rpr(rpr_default, is_arabic)
+        if size is not None:
+            return size
+
+    return None
 def check_font_size(document, expected_size):
     """فحص حجم النص الأساسي مع استثناء عناوين الفصول."""
     results = []
@@ -97,10 +281,12 @@ def check_font_size(document, expected_size):
         incorrect_sizes = set()
 
         for run in paragraph.runs:
-            if not run.text.strip() or run.font.size is None:
+            if not run.text.strip():
                 continue
 
-            actual_size = run.font.size.pt
+            actual_size = _get_effective_font_size(run, paragraph, document)
+            if actual_size is None:
+                continue
 
             if abs(actual_size - expected_size) > 0.01:
                 incorrect_sizes.add(actual_size)
@@ -738,7 +924,7 @@ def run_page_margin_checks(document, rules):
                         + "؛ ".join(differences)
                     ),
                     "severity": rule.get("severity", "error"),
-                    "paragraph": start_paragraph
+                    "paragraph": (start_paragraph + 1) if start_paragraph is not None else None
                 })
 
     return results
@@ -985,7 +1171,7 @@ def run_font_color_checks(document, rules):
                 "ruleName": rule.get("name", "لون الخط"),
                 "message": message,
                 "severity": rule.get("severity", "error"),
-                "paragraph": paragraph_index,
+                "paragraph": paragraph_index + 1,
                 "paragraphText": paragraph_text
             })
 
