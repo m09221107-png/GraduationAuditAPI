@@ -785,6 +785,22 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         paragraph.text
         for paragraph in document.paragraphs
     ]
+    # ========================================================
+    # استخراج عدد الصفحات وخريطة ربط الفقرات بالصفحات
+    # ========================================================
+    total_pages = None
+    paragraph_page_map = {}
+
+    try:
+        page_numbers_0based, total_pages = get_pdf_page_data(file_path, paragraph_texts)
+        current_page = 1
+        for idx in range(len(paragraph_texts)):
+            if idx in page_numbers_0based:
+                current_page = page_numbers_0based[idx]
+            # مفتاح يبدأ من 1 ليتوافق مع فقرات التدقيق والتحليل
+            paragraph_page_map[idx + 1] = current_page
+    except Exception as exc:
+        print("تعذر استخراج خريطة الصفحات:", repr(exc), flush=True)
 
     rules = get_active_rules(db, "final_report")
 
@@ -808,6 +824,13 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     for check_results in checks:
         results.extend(check_results)
+    for item in results:
+        p_num = item.get("paragraph")
+        if isinstance(p_num, int) and paragraph_page_map:
+            # بعض الفحوصات تبدأ من 0 وأخرى من 1
+            page_num = paragraph_page_map.get(p_num) or paragraph_page_map.get(p_num + 1)
+            if page_num is not None:
+                item["page"] = page_num
 
     # ========================================================
     # حساب الالتزام بمعايير التنسيق
@@ -832,7 +855,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
-        content_analysis = analyze_content(paragraph_texts)
+        content_analysis = analyze_content(paragraph_texts, paragraph_page_map)
 
     except Exception as exc:
         content_analysis_error = str(exc)
@@ -854,7 +877,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         (
             components_analysis,
             components_analysis_error
-        ) = analyze_components(paragraph_texts)
+        ) = analyze_components(paragraph_texts, paragraph_page_map)
 
     except Exception as exc:
         components_analysis_error = str(exc)
@@ -1078,7 +1101,7 @@ def create_audit(
             print("Audit failed:", repr(exc), flush=True)
             raise HTTPException(
                 status_code=500,
-                detail="تعذر تنفيذ التدقيق. راجعي رسائل خدمة التدقيق في Terminal.",
+                detail=" تعذر التدقيق , حاول مرة اخرى.",
             )
         return result
     finally:
@@ -1112,24 +1135,4 @@ def chatbot_reply(
             status_code=500,
             detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى."
         )
-if __name__ == "__main__":
-    from docx import Document
 
-    test_file = r"C:\Users\الخليج للحاسبات\Desktop\موقع تدقيق.docx"
-
-    doc = Document(test_file)
-    paragraphs = [p.text for p in doc.paragraphs]
-
-    pages = get_word_page_numbers(test_file, paragraphs)
-
-    print("\n--- اختبار صفحات بداية الأقسام ---")
-
-    for section_index, start_index in enumerate([0, 15, 42]):
-        if section_index >= len(doc.sections):
-            break
-
-        print(
-            f"القسم {section_index + 1}: "
-            f"الفقرة {start_index}، "
-            f"الصفحة التقديرية: {pages.get(start_index)}"
-        )
