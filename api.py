@@ -540,7 +540,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
-        content_analysis = analyze_content(paragraph_texts)
+        content_analysis = analyze_content(paragraph_texts, paragraph_page_map)
 
     except Exception as exc:
         content_analysis_error = str(exc)
@@ -562,7 +562,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         (
             components_analysis,
             components_analysis_error
-        ) = analyze_components(paragraph_texts)
+        ) = analyze_components(paragraph_texts, paragraph_page_map)
 
     except Exception as exc:
         components_analysis_error = str(exc)
