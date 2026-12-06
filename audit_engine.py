@@ -1,5 +1,131 @@
 from docx import Document
 from docx.oxml.ns import qn
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+from pathlib import Path
+import fitz  # PyMuPDF
+
+
+_ARABIC_DIGITS_MAP = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789",
+)
+_DIACRITICS_AND_BIDI_RE = re.compile(
+    r"[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"
+)
+
+
+def _normalize_page_match_text(text: str) -> str:
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKC", text)
+    text = text.translate(_ARABIC_DIGITS_MAP)
+    text = _DIACRITICS_AND_BIDI_RE.sub("", text)
+    text = re.sub(r"[أإآٱ]", "ا", text)
+    text = text.replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي")
+    return re.sub(r"[^\w\u0600-\u06FF]+", "", text.lower())
+
+
+def extract_pdf_layout(document, docx_path: str) -> dict:
+    """تحويل المستند إلى PDF مؤقت وإرجاع عدد الصفحات وخريطة ربط الفقرات بالصفحات."""
+    soffice_cmd = (
+        shutil.which("soffice")
+        or shutil.which("libreoffice")
+        or r"C:\Program Files\LibreOffice\program\soffice.exe"
+    )
+    if not soffice_cmd or (not os.path.exists(soffice_cmd) and shutil.which(soffice_cmd) is None):
+        raise RuntimeError("برنامج LibreOffice غير مثبت أو غير مضاف إلى PATH.")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        subprocess.run(
+            [
+                soffice_cmd,
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                tmp_dir,
+                docx_path,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+
+        pdf_path = os.path.join(tmp_dir, Path(docx_path).stem + ".pdf")
+        if not os.path.exists(pdf_path):
+            raise RuntimeError("فشل إنشاء ملف PDF من مستند Word.")
+
+        pdf_doc = fitz.open(pdf_path)
+        total_pages = len(pdf_doc)
+        pages_data = []
+        normalized_pages = []
+
+        for idx in range(total_pages):
+            page_text = (pdf_doc[idx].get_text("text") or "").strip()
+            pages_data.append({
+                "page": idx + 1,
+                "text": page_text,
+            })
+            normalized_pages.append(_normalize_page_match_text(page_text))
+
+        pdf_doc.close()
+
+    paragraph_page_map = {}
+    current_page = 1
+
+    for p_idx, paragraph in enumerate(document.paragraphs, start=1):
+        norm_p = _normalize_page_match_text(paragraph.text)
+        if not norm_p:
+            paragraph_page_map[p_idx] = current_page
+            continue
+
+        probe = norm_p[:32]
+        found_page = None
+
+        for page_num in range(current_page, total_pages + 1):
+            page_compact = normalized_pages[page_num - 1]
+            if probe in page_compact or probe[::-1] in page_compact:
+                found_page = page_num
+                break
+
+        if found_page is None and current_page > 1:
+            for page_num in range(1, current_page):
+                page_compact = normalized_pages[page_num - 1]
+                if probe in page_compact or probe[::-1] in page_compact:
+                    found_page = page_num
+                    break
+
+        if found_page is not None:
+            current_page = found_page
+
+        paragraph_page_map[p_idx] = current_page
+
+    return {
+        "total_pages": total_pages,
+        "paragraph_page_map": paragraph_page_map,
+        "pages_data": pages_data,
+    }
+
+
+def attach_page_numbers(results: list, paragraph_page_map: dict) -> list:
+    """إرفاق رقم الصفحة (page) بكل نتيجة تدقيق."""
+    if not paragraph_page_map:
+        return results
+
+    for item in results:
+        p_num = item.get("paragraph")
+        if p_num is not None and p_num in paragraph_page_map:
+            item["page"] = paragraph_page_map[p_num]
+        else:
+            item.setdefault("page", None)
+
+    return results
 
 
 def load_docx(file_stream):
