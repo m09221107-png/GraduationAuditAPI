@@ -1289,7 +1289,7 @@ def _parse_components_response(response_text):
         if status == "غير مؤكد" and not details:
             details = "لم تتوفر أدلة كافية للحسم، ويُنصح بمراجعة الملف."
 
-evidence = str(
+        evidence = str(
             item.get("evidence", "")
         ).strip()
 
