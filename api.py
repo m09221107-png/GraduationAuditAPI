@@ -23,6 +23,8 @@ from audit_engine import (
     load_docx,
     get_paragraph_count,
     get_active_rules,
+    extract_pdf_layout,
+    attach_page_numbers,
     run_font_size_checks,
     run_font_name_checks,
     run_line_spacing_checks,
@@ -290,16 +292,6 @@ def calculate_compliance_percentage(rules, results):
 
 
 
-def get_word_page_numbers(file_path, paragraph_texts):
-    """
-    استخراج أرقام صفحات تقريبية من DOCX باستخدام علامات الصفحات
-    وفواصل الأقسام، مع الاحتفاظ بفهرسة فقرات python-docx التي تبدأ من الصفر.
-    """
-    import zipfile
-    import xml.etree.ElementTree as ET
-
-    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    page_numbers = {}
 
     def get_paragraph_break_positions(paragraph_element):
         """جمع مواضع فواصل الصفحات مع إزالة العلامات المكررة."""
@@ -455,321 +447,12 @@ def get_word_page_numbers(file_path, paragraph_texts):
 
         return {}
 
-def get_actual_page_count(file_path):
-    """
-    استخراج عدد الصفحات من بيانات Word المحفوظة.
-    عند عدم توفر العدد، يتم تحويل DOCX إلى PDF باستخدام LibreOffice.
-    """
 
-    import zipfile
-    import xml.etree.ElementTree as ET
-
-    # الطريقة الأولى: قراءة عدد الصفحات المحفوظ في Word.
-    try:
-        with zipfile.ZipFile(file_path, "r") as docx:
-            app_xml = docx.read("docProps/app.xml")
-            root = ET.fromstring(app_xml)
-
-            for element in root.iter():
-                if element.tag.split("}")[-1] == "Pages":
-                    value = (element.text or "").strip()
-
-                    if value.isdigit() and int(value) > 0:
-                        pages = int(value)
-
-                        print(
-                            f"عدد الصفحات المحفوظ في Word: {pages}",
-                            flush=True
-                        )
-
-                        return pages
-
-    except Exception as exc:
-        print(
-            "تعذر قراءة عدد الصفحات المحفوظ في Word:",
-            repr(exc),
-            flush=True
-        )
-
-    # الطريقة الثانية: تحويل المستند إلى PDF بواسطة LibreOffice.
-    temp_dir = None
-
-    try:
-        libreoffice = (
-            shutil.which("libreoffice")
-            or shutil.which("soffice")
-        )
-
-        if not libreoffice:
-            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
-
-        temp_dir = tempfile.mkdtemp(prefix="page_count_")
-
-        profile_dir = os.path.join(temp_dir, "lo_profile")
-        os.makedirs(profile_dir, exist_ok=True)
-
-        command = [
-            libreoffice,
-            "--headless",
-            f"-env:UserInstallation={Path(profile_dir).as_uri()}",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            temp_dir,
-            file_path
-        ]
-
-        process = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=180
-        )
-
-        pdf_path = os.path.join(
-            temp_dir,
-            Path(file_path).stem + ".pdf"
-        )
-
-        if process.returncode != 0 or not os.path.isfile(pdf_path):
-            raise RuntimeError(
-                f"فشل تحويل المستند إلى PDF: {process.stderr}"
-            )
-
-        with pymupdf.open(pdf_path) as pdf:
-            pages = len(pdf)
-
-        if pages <= 0:
-            raise RuntimeError("لم يتم استخراج عدد صفحات صالح.")
-
-        print(
-            f"عدد الصفحات بعد تحويل PDF: {pages}",
-            flush=True
-        )
-
-        return pages
-
-    except Exception as exc:
-        print(
-            "تعذر حساب عدد الصفحات:",
-            repr(exc),
-            flush=True
-        )
-
-        return None
-
-    finally:
-        if temp_dir and os.path.isdir(temp_dir):
-            shutil.rmtree(temp_dir, ignore_errors=True)
             
 
 
-def get_pdf_page_data(file_path, paragraph_texts):
-    """
-    تحويل DOCX إلى PDF داخليًا، وتحديد الصفحة الفعلية
-    التي تبدأ فيها الفقرة اعتمادًا على عدة مقاطع نصية.
-    """
-
-    import re
-    import unicodedata
-
-    temp_dir = None
-
-    def normalize_text(text):
-        if not text:
-            return ""
-
-        text = unicodedata.normalize("NFKC", text)
-
-        text = re.sub(r"[\u064B-\u065F\u0670ـ]", "", text)
-
-        # توحيد أشكال الألف والياء.
-        text = re.sub(r"[أإآٱ]", "ا", text)
-        text = text.replace("ى", "ي")
-
-        # إزالة علامات الاتجاه والمحارف غير المرئية.
-        text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", text)
-
-        # الاحتفاظ بالحروف والأرقام فقط.
-        text = re.sub(r"[^\w]", "", text, flags=re.UNICODE)
-
-        return text
-
-    try:
-        libreoffice = (
-            shutil.which("libreoffice")
-            or shutil.which("soffice")
-        )
-
-        if not libreoffice:
-            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
-
-        temp_dir = tempfile.mkdtemp(prefix="paragraph_pages_")
-
-        profile_dir = os.path.join(temp_dir, "lo_profile")
-        os.makedirs(profile_dir, exist_ok=True)
-
-        command = [
-            libreoffice,
-            "--headless",
-            f"-env:UserInstallation={Path(profile_dir).as_uri()}",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            temp_dir,
-            file_path
-        ]
-
-        process = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=180
-        )
-
-        pdf_path = os.path.join(
-            temp_dir,
-            Path(file_path).stem + ".pdf"
-        )
-
-        if process.returncode != 0 or not os.path.isfile(pdf_path):
-            raise RuntimeError(
-                f"فشل تحويل المستند إلى PDF: {process.stderr}"
-            )
-
-        with pymupdf.open(pdf_path) as pdf:
-
-            total_pages = len(pdf)
-
-            page_texts = [
-                normalize_text(page.get_text("text"))
-                for page in pdf
-            ]
-
-        page_numbers = {}
-        last_page_index = 0
-
-        for paragraph_index, paragraph_text in enumerate(paragraph_texts):
-
-            normalized = normalize_text(paragraph_text)
-
-            if len(normalized) < 15:
-                continue
-
-            # أخذ مقاطع متعددة من بداية الفقرة.
-            anchors = []
-
-            if len(normalized) <= 80:
-                anchors.append(normalized)
-            else:
-                anchors.append(normalized[:45])
-                anchors.append(normalized[20:65])
-                anchors.append(normalized[40:85])
-
-            anchors = [
-                anchor for anchor in anchors
-                if len(anchor) >= 15
-            ]
-
-            best_page = None
-            best_score = 0
-
-            for page_index in range(
-                last_page_index,
-                len(page_texts)
-            ):
-
-                page_text = page_texts[page_index]
-
-                score = sum(
-                    1 for anchor in anchors
-                    if anchor in page_text
-                )
-
-                if score > best_score:
-                    best_score = score
-                    best_page = page_index
-
-            if best_page is not None and best_score > 0:
-
-                page_numbers[paragraph_index] = best_page + 1
-
-                last_page_index = best_page
-
-        print(
-            f"تم تحديد صفحات {len(page_numbers)} فقرة "
-            f"من أصل {len(paragraph_texts)} باستخدام PDF.",
-            flush=True
-        )
-
-        print(
-            f"إجمالي صفحات PDF: {total_pages}",
-            flush=True
-        )
-
-        return page_numbers, total_pages
-
-    except Exception as exc:
-
-        print(
-            "تعذر تحديد صفحات الفقرات باستخدام PDF:",
-            repr(exc),
-            flush=True
-        )
-
-        return {}, None
-
-    finally:
-
-        if temp_dir and os.path.isdir(temp_dir):
-            shutil.rmtree(temp_dir, ignore_errors=True)
 
         
-def get_section_start_paragraphs(document):
-    """
-    تحديد أول فقرة في كل قسم تلقائيًا من فواصل الأقسام في XML.
-    الفهارس تبدأ من الصفر ومتوافقة مع document.paragraphs.
-    """
-    from docx.oxml.ns import qn
-
-    paragraph_count = len(document.paragraphs)
-    section_count = len(document.sections)
-
-    if paragraph_count == 0 or section_count == 0:
-        return []
-
-    section_starts = [0]
-    paragraph_index = 0
-
-    for element in document.element.body.iterchildren():
-
-        if element.tag != qn("w:p"):
-            continue
-
-        paragraph_properties = element.find(qn("w:pPr"))
-
-        section_properties = (
-            paragraph_properties.find(qn("w:sectPr"))
-            if paragraph_properties is not None
-            else None
-        )
-
-        if section_properties is not None:
-            next_section_start = paragraph_index + 1
-
-            if (
-                next_section_start < paragraph_count
-                and next_section_start not in section_starts
-            ):
-                section_starts.append(next_section_start)
-
-        paragraph_index += 1
-
-    # احتياط للأقسام التي لا يتوفر لها نص مستقل.
-    while len(section_starts) < section_count:
-        section_starts.append(section_starts[-1])
-
-    return section_starts[:section_count]
 
 
 
@@ -786,6 +469,30 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         for paragraph in document.paragraphs
     ]
 
+    # ========================================================
+    # استخراج عدد الصفحات وخريطة ربط الفقرات بالصفحات (مرة واحدة)
+    # ========================================================
+
+    total_pages = None
+    paragraph_page_map = {}
+    pages_data = []
+
+    try:
+        layout = extract_pdf_layout(document, file_path)
+        total_pages = layout.get("total_pages")
+        paragraph_page_map = layout.get("paragraph_page_map") or {}
+        pages_data = layout.get("pages_data") or []
+        print(
+            f"تم استخراج تخطيط المستند بنجاح: {total_pages} صفحة.",
+            flush=True
+        )
+    except Exception as exc:
+        print(
+            "تعذر استخراج صفحات PDF عبر LibreOffice:",
+            repr(exc),
+            flush=True
+        )
+
     rules = get_active_rules(db, "final_report")
 
     results = []
@@ -793,8 +500,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
     # فحوصات بنية المشروع والتنسيق
     # ========================================================
-
-    
 
     checks = [
         run_font_size_checks(document, rules),
@@ -808,6 +513,9 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     for check_results in checks:
         results.extend(check_results)
+
+    # إرفاق رقم الصفحة الفعلي بكل نتيجة تدقيق
+    results = attach_page_numbers(results, paragraph_page_map)
 
     # ========================================================
     # حساب الالتزام بمعايير التنسيق
@@ -879,6 +587,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "filename": filename,
         "documentType": "final_report",
         "paragraphCount": paragraph_count,
+        "pageCount": total_pages,
 
         "results": results,
         "compliance": compliance,
@@ -950,6 +659,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "auditId": audit_ref.id,
         "filename": filename,
         "paragraphCount": paragraph_count,
+        "pageCount": total_pages,
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
