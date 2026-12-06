@@ -525,7 +525,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "terminology_notes": [
         {{
-            ""page": null,
+            "page": null,
             "original": "المصطلح الأصلي",
             "correction": "المصطلح المقترح",
             "reason": "سبب توحيد المصطلح"
@@ -1896,14 +1896,26 @@ def analyze_project_components(text):
                 "الملخص العربي والملخص الإنجليزي معاً، "
                 "وليس وجود أحدهما فقط."
             )
-        if not definition["required"]:
+       if not definition["required"]:
 
             details_list.append(
                 "تصنيف المتطلب: اختياري وفق دليل الكلية."
             )
-            page_num = item.get("page")
-        if page_num is None and evidence:
-            page_match = re.search(r"\[?\s*صفحة\s*(\d+)\s*\]?", evidence)
+
+        page_num = None
+        joined_evidence = " | ".join(evidences)
+
+        for comp_item in component_results:
+            raw_page = comp_item.get("page") if isinstance(comp_item, dict) else None
+            if raw_page is not None and str(raw_page).strip() != "":
+                try:
+                    page_num = int(str(raw_page).strip())
+                    break
+                except (ValueError, TypeError):
+                    pass
+
+        if page_num is None and joined_evidence:
+            page_match = re.search(r"\[?\s*صفحة\s*(\d+)\s*\]?", joined_evidence)
             if page_match:
                 page_num = int(page_match.group(1))
 
@@ -1913,9 +1925,11 @@ def analyze_project_components(text):
             "required": definition["required"],
             "status": status,
             "page": page_num,
-            "evidence": " | ".join(evidences),
+            "evidence": joined_evidence,
             "details": " ".join(dict.fromkeys(details_list))
         })
+
+        
 
     # --------------------------------------------------------
     # المرحلة الخامسة: حساب الملخص النهائي
