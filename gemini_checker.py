@@ -477,6 +477,8 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 - لا تعتبر تحسين الأسلوب خطأً لغوياً.
 - لا تكرر الخطأ نفسه.
 - لا تسجل إلا الأخطاء الواضحة.
+-تاكد من مواضع الهمزة .
+-تاكد من علامات الترقيم ومواضعها.
 
 ثانياً: الملاحظات الأكاديمية:
 - افحص وضوح مشكلة المشروع وأهدافه.
@@ -499,12 +501,14 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 - إذا لم توجد ملاحظات في قسم، أعد قائمة فارغة.
 - استخدم اللغة العربية.
 - أعد JSON صالحاً فقط دون Markdown أو نص إضافي.
+- إذا كان النص المرفق يتضمن علامات مثل [صفحة X]، فاذكر رقم الصفحة في حقل "page" (مثال: "page": 12) عند توفره، أو ضمنه في reason.
 
 استخدم البنية التالية بالضبط:
 
 {{
     "language_errors": [
         {{
+            "page": null,
             "original": "النص الأصلي",
             "correction": "التصحيح المقترح",
             "reason": "سبب الخطأ والتصحيح",
@@ -513,14 +517,15 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "punctuation_errors": [
         {{
-            "original": "النص الأصلي",
-            "correction": "التصحيح المقترح",
-            "reason": "سبب الخطأ والتصحيح",
-            "confidence": "high"
+            "page": null,
+            "original": "المصطلح الأصلي",
+            "correction": "المصطلح المقترح",
+            "reason": "سبب توحيد المصطلح"
         }}
     ],
     "terminology_notes": [
         {{
+            ""page": null,
             "original": "المصطلح الأصلي",
             "correction": "المصطلح المقترح",
             "reason": "سبب توحيد المصطلح"
@@ -528,6 +533,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "style_suggestions": [
         {{
+            "page": null,
             "original": "الصياغة الأصلية",
             "correction": "الصياغة المقترحة",
             "reason": "سبب اقتراح تحسين الصياغة"
@@ -535,6 +541,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "academic_notes": [
         {{
+            "page": null,
             "title": "عنوان الملاحظة",
             "description": "شرح المشكلة والدليل عليها",
             "suggestion": "اقتراح التحسين",
@@ -1894,12 +1901,18 @@ def analyze_project_components(text):
             details_list.append(
                 "تصنيف المتطلب: اختياري وفق دليل الكلية."
             )
+            page_num = item.get("page")
+        if page_num is None and evidence:
+            page_match = re.search(r"\[?\s*صفحة\s*(\d+)\s*\]?", evidence)
+            if page_match:
+                page_num = int(page_match.group(1))
 
         final_components.append({
             "id": component_id,
             "name": definition["name"],
             "required": definition["required"],
             "status": status,
+            "page": page_num,
             "evidence": " | ".join(evidences),
             "details": " ".join(dict.fromkeys(details_list))
         })
