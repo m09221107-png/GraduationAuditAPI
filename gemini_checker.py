@@ -1896,7 +1896,7 @@ def analyze_project_components(text):
                 "الملخص العربي والملخص الإنجليزي معاً، "
                 "وليس وجود أحدهما فقط."
             )
-       if not definition["required"]:
+        if not definition["required"]:
 
             details_list.append(
                 "تصنيف المتطلب: اختياري وفق دليل الكلية."
