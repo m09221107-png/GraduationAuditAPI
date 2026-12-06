@@ -138,9 +138,17 @@ def _format_gemini_result(gemini_result):
             analyses.append(empty_message)
             return
 
-        for item in items:
+       for item in items:
             if isinstance(item, dict):
                 lines = []
+
+                page_val = (
+                    item.get("page")
+                    or item.get("page_number")
+                    or item.get("pageNumber")
+                )
+                if page_val is not None and str(page_val).strip() != "":
+                    lines.append(f"الصفحة: {page_val}")
 
                 for label, key in fields:
                     value = item.get(key) or ""
@@ -302,16 +310,33 @@ def _analyze_with_ollama(text):
         )
 
     return final_result
+def _build_text_with_pages(paragraphs, paragraph_page_map=None):
+    """دمج الفقرات غير الفارغة مع إرفاق رقم الصفحة عند توفره."""
+    lines = []
 
+    for index, paragraph in enumerate(paragraphs, start=1):
+        cleaned = (paragraph or "").strip()
+        if not cleaned:
+            continue
 
-def analyze_content(paragraphs):
+        page_num = None
+        if isinstance(paragraph_page_map, dict):
+            page_num = (
+                paragraph_page_map.get(index)
+                or paragraph_page_map.get(index - 1)
+            )
+
+        if page_num is not None:
+            lines.append(f"[صفحة {page_num}] {cleaned}")
+        else:
+            lines.append(cleaned)
+
+    return "\n".join(lines)
+
+def analyze_content(paragraphs, paragraph_page_map=None):
     """تحليل المحتوى الأكاديمي لنص مستند Word باستخدام Gemini أولاً."""
 
-    text = "\n".join(
-        paragraph.strip()
-        for paragraph in paragraphs
-        if paragraph and paragraph.strip()
-    )
+    text = _build_text_with_pages(paragraphs, paragraph_page_map)
 
     if not text:
         return "لم يتم العثور على نص قابل للتحليل."
@@ -379,14 +404,10 @@ def analyze_content(paragraphs):
     return _analyze_with_ollama(text)
 
 
-def analyze_components(paragraphs):
+def analyze_components(paragraphs, paragraph_page_map=None):
     """فحص مكونات مشروع التخرج بواسطة Gemini وفق دليل الكلية."""
 
-    project_text = "\n".join(
-        paragraph.strip()
-        for paragraph in paragraphs
-        if paragraph and paragraph.strip()
-    )
+    project_text = _build_text_with_pages(paragraphs, paragraph_page_map)
 
     if not project_text:
         return None, "لا يوجد نص لفحص مكونات المشروع."
