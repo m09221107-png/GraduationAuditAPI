@@ -1824,7 +1824,7 @@ def analyze_project_components(text):
     # المرحلة الرابعة: تجميع نتائج المكونات
     # --------------------------------------------------------
 
-final_components = []
+    final_components = []
 
     GENERIC_UNCERTAIN_DETAIL = (
         "لم تتوفر أدلة كافية للحسم، ويُنصح بمراجعة الملف."
