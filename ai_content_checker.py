@@ -6,7 +6,7 @@ import urllib.error
 from gemini_checker import analyze_project
 
 
-# إعدادات Ollama الاحتياطي
+
 # ملاحظة: localhost في Render يشير إلى خادم Render نفسه،
 # وليس إلى جهازك الشخصي.
 OLLAMA_URL = "http://localhost:11434/api/generate"
