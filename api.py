@@ -822,21 +822,7 @@ def chatbot_reply(
             status_code=500,
             detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى."
         )
-if __name__ == "__main__":
-    from docx import Document
 
-    test_file = r"C:\Users\الخليج للحاسبات\Desktop\موقع تدقيق.docx"
-
-    doc = Document(test_file)
-    paragraphs = [p.text for p in doc.paragraphs]
-
-    pages = get_word_page_numbers(test_file, paragraphs)
-
-    print("\n--- اختبار صفحات بداية الأقسام ---")
-
-    for section_index, start_index in enumerate([0, 15, 42]):
-        if section_index >= len(doc.sections):
-            break
 
         print(
             f"القسم {section_index + 1}: "
