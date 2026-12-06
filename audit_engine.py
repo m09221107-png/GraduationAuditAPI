@@ -294,7 +294,7 @@ def _extract_size_from_rpr(rpr, is_arabic: bool):
 
 
 def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool = True):
-    """استخراج حجم الخط الفعلي للـ run (المباشر ثم نمط الحرف ثم نمط الفقرة ثم الافتراضي)."""
+    """استخراج حجم الخط الفعلي للـ run (المباشر ثم النمط ثم الإعداد الافتراضي)."""
     run_text = run.text or ""
     has_arabic = bool(re.search(r"[\u0600-\u06FF]", run_text))
     has_latin = bool(re.search(r"[A-Za-z]", run_text))
@@ -304,7 +304,6 @@ def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool
     elif has_latin:
         is_arabic = False
     else:
-        # للأرقام والرموز نستخدم اللغة الغالبة في الفقرة بدل افتراض اللاتينية
         is_arabic = paragraph_is_arabic
 
     # 1. التنسيق المباشر على الـ run
@@ -312,17 +311,7 @@ def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool
     if size is not None:
         return size
 
-    # 2. نمط الحرف (Character Style) والأنماط الموروثة منه
-    char_style = run.style
-    visited_char = set()
-    while char_style is not None and char_style.style_id not in visited_char:
-        visited_char.add(char_style.style_id)
-        size = _extract_size_from_rpr(char_style._element.find(qn("w:rPr")), is_arabic)
-        if size is not None:
-            return size
-        char_style = char_style.base_style
-
-    # 3. نمط الفقرة والأنماط التي يرث منها
+    # 2. نمط الفقرة والأنماط الموروثة منها
     style = paragraph.style
     visited = set()
     while style is not None and style.style_id not in visited:
@@ -332,7 +321,7 @@ def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool
             return size
         style = style.base_style
 
-    # 4. الإعداد الافتراضي للمستند (docDefaults)
+    # 3. الإعداد الافتراضي للمستند (docDefaults)
     doc_defaults = document.styles.element.find(qn("w:docDefaults"))
     if doc_defaults is not None:
         rpr_default = doc_defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
@@ -343,119 +332,8 @@ def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool
     return None
 
 
-def _is_excluded_from_body_font_size(paragraph, paragraph_text: str) -> bool:
-    """استثناء العناوين الرئيسية والفرعية والتسميات والفهارس من فحص حجم نص المتن."""
-    # 1. استثناء حسب نمط الفقرة في Word
-    style = paragraph.style
-    if style is not None:
-        style_key = f"{style.name or ''} {style.style_id or ''}".lower()
-        excluded_style_keywords = (
-            "heading",
-            "title",
-            "subtitle",
-            "toc",
-            "caption",
-            "header",
-            "footer",
-            "footnote",
-            "endnote",
-            "عنوان",
-            "فهرس",
-        )
-        if any(keyword in style_key for keyword in excluded_style_keywords):
-            return True
-
-        # فحص وجود outlineLvl داخل النمط
-        style_ppr = style._element.find(qn("w:pPr"))
-        if style_ppr is not None and style_ppr.find(qn("w:outlineLvl")) is not None:
-            return True
-
-    # 2. فحص وجود outlineLvl مباشر على الفقرة (تُعامل كعنوان في هيكل المستند)
-    ppr = paragraph._p.pPr
-    if ppr is not None and ppr.find(qn("w:outlineLvl")) is not None:
-        return True
-
-    # 3. استثناء عناوين الأبواب والفصول والأقسام القياسية
-    compact_text = (
-        paragraph_text.replace(" ", "")
-        .replace("ـ", "")
-        .replace("\u00a0", "")
-    )
-    compact_text = re.sub(r"[أإآٱ]", "ا", compact_text)
-
-    chapter_prefixes = (
-        "البابالاول",
-        "البابالثاني",
-        "البابالثالث",
-        "البابالرابع",
-        "البابالخامس",
-        "البابالسادس",
-        "الفصلالاول",
-        "الفصلالثاني",
-        "الفصلالثالث",
-        "الفصلالرابع",
-        "الفصلالخامس",
-        "الفصلالسادس",
-    )
-    if any(compact_text.startswith(prefix) for prefix in chapter_prefixes):
-        return True
-
-    # عناوين الأقسام القصيرة فقط (حتى لا يُستثنى نص متن يبدأ بنفس الكلمة)
-    if len(paragraph_text) <= 80:
-        section_titles = (
-            "المقدمه",
-            "الملخص",
-            "المستخلص",
-            "الاهداء",
-            "الشكر والتقدير",
-            "شكروتقدير",
-            "فهرسالمحتويات",
-            "قائمهالمحتويات",
-            "قائمهالاشكال",
-            "قائمهالجداول",
-            "قائمهالمختصرات",
-            "المراجع",
-            "المصادر",
-            "الملاحق",
-            "الملحق",
-        )
-        compact_tamarbuta = compact_text.replace("ة", "ه")
-        if any(
-            compact_tamarbuta.startswith(title.replace(" ", ""))
-            for title in section_titles
-        ):
-            return True
-
-        if re.match(
-            r"^(?:abstract|acknowledg?ments?|dedication|table of contents|"
-            r"list of (?:figures|tables)|references|appendix|chapter\s+\w+)",
-            paragraph_text,
-            re.IGNORECASE,
-        ):
-            return True
-
-    # 4. استثناء تسميات الأشكال والجداول
-    if len(paragraph_text) <= 180 and re.match(
-        r"^(?:ال)?(?:شكل|جدول|صورة|رسم|مخطط)\s*[\(\[\-:]?\s*[\d٠-٩]|"
-        r"^(?:figure|fig\.?|table)\s*[\(\[\-:]?\s*\d",
-        paragraph_text,
-        re.IGNORECASE,
-    ):
-        return True
-
-    # 5. استثناء العناوين الفرعية المرقّمة القصيرة مثل: 1.2 أهداف النظام
-    if len(paragraph_text) <= 100 and re.match(
-        r"^[\d٠-٩]+(?:[\.\-][\d٠-٩]+)+\s+\S",
-        paragraph_text,
-    ):
-        if not paragraph_text.endswith((".", "،", "؛")):
-            return True
-
-    return False
-
-
 def check_font_size(document, expected_size):
-    """فحص حجم النص الأساسي مع استثناء العناوين والتسميات والرموز المنفصلة."""
+    """فحص حجم النص الأساسي مع دعم w:szCs وتجنب تكرار نفس المخالفة للفقرة."""
     results = []
 
     try:
@@ -467,13 +345,37 @@ def check_font_size(document, expected_size):
             "message": "قيمة حجم الخط المطلوبة غير صالحة."
         }]
 
+    chapter_titles = (
+        "الباب الأول: المقدمة",
+        "الباب الثاني",
+        "الباب الثالث",
+        "الباب الرابع",
+        "الباب الخامس",
+        "الفصل الأول",
+        "الفصل الثاني",
+        "الفصل الثالث",
+        "الفصل الرابع",
+        "الفصل الخامس",
+    )
+
     for paragraph_index, paragraph in enumerate(document.paragraphs, start=1):
         paragraph_text = paragraph.text.strip()
 
         if not paragraph_text:
             continue
 
-        if _is_excluded_from_body_font_size(paragraph, paragraph_text):
+        normalized_text = (
+            paragraph_text.replace(" ", "")
+            .replace("ـ", "")
+            .replace("\u00a0", "")
+        )
+
+        normalized_titles = tuple(
+            title.replace(" ", "").replace("ـ", "")
+            for title in chapter_titles
+        )
+
+        if any(normalized_text.startswith(title) for title in normalized_titles):
             continue
 
         arabic_chars = len(re.findall(r"[\u0600-\u06FF]", paragraph_text))
@@ -483,12 +385,7 @@ def check_font_size(document, expected_size):
         incorrect_sizes = set()
 
         for run in paragraph.runs:
-            run_text = run.text.strip()
-            if not run_text:
-                continue
-
-            # تجاهل الـ runs التي تحتوي على علامات ترقيم أو رموز فقط دون حروف أو أرقام
-            if not re.search(r"[\u0600-\u06FFA-Za-z0-9٠-٩]", run_text):
+            if not run.text.strip():
                 continue
 
             actual_size = _get_effective_font_size(
@@ -498,14 +395,6 @@ def check_font_size(document, expected_size):
                 continue
 
             if abs(actual_size - expected_size) > 0.01:
-                # إذا كان الـ run أرقامًا فقط، نقبلها إن طابقت القيمة بالاتجاه الآخر (sz أو szCs)
-                if not re.search(r"[\u0600-\u06FFA-Za-z]", run_text):
-                    alt_size = _get_effective_font_size(
-                        run, paragraph, document, not paragraph_is_arabic
-                    )
-                    if alt_size is not None and abs(alt_size - expected_size) <= 0.01:
-                        continue
-
                 incorrect_sizes.add(actual_size)
 
         for actual_size in sorted(incorrect_sizes):
