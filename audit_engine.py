@@ -1,4 +1,3 @@
-
 from docx import Document
 from docx.oxml.ns import qn
 
@@ -135,9 +134,9 @@ def convert_docx_to_pdf(docx_path: str, output_dir: str) -> str:
 def extract_pdf_layout(document, docx_path: str) -> dict:
     """
     تحويل المستند إلى PDF مؤقت وإرجاع:
-    - total_pages: عدد الصفحات الحقيقي
-    - paragraph_page_map: قاموس {رقم_الفقرة_بدءاً_من_1: رقم_الصفحة}
-    - pages_data: قائمة الصفحات بنصوصها
+- total_pages: عدد الصفحات الحقيقي
+- paragraph_page_map: قاموس {رقم_الفقرة_بدءاً_من_1: رقم_الصفحة}
+- pages_data: قائمة الصفحات بنصوصها
     """
     with tempfile.TemporaryDirectory() as tmp_dir:
         pdf_path = convert_docx_to_pdf(docx_path, tmp_dir)
@@ -238,6 +237,8 @@ def attach_page_numbers(results: list, paragraph_page_map: dict) -> list:
             item.setdefault("page", None)
 
     return results
+
+
 def load_docx(file_stream):
     """قراءة ملف Word وإرجاع المستند."""
     return Document(file_stream)
@@ -275,61 +276,6 @@ def get_active_rules(db, document_type):
         active_rules.append(rule)
 
     return active_rules
-
-def _extract_size_from_rpr(rpr, is_arabic: bool):
-    """قراءة حجم الخط بالنقاط من خصائص rPr مع دعم النص العربي w:szCs."""
-    if rpr is None:
-        return None
-    tags = (qn("w:szCs"), qn("w:sz")) if is_arabic else (qn("w:sz"), qn("w:szCs"))
-    for tag in tags:
-        el = rpr.find(tag)
-        if el is not None:
-            val = el.get(qn("w:val"))
-            if val:
-                try:
-                    return float(val) / 2.0
-                except ValueError:
-                    pass
-    return None
-
-
-def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool = True):
-    """استخراج حجم الخط الفعلي للـ run (المباشر ثم النمط ثم الإعداد الافتراضي)."""
-    run_text = run.text or ""
-    has_arabic = bool(re.search(r"[\u0600-\u06FF]", run_text))
-    has_latin = bool(re.search(r"[A-Za-z]", run_text))
-
-    if has_arabic:
-        is_arabic = True
-    elif has_latin:
-        is_arabic = False
-    else:
-        is_arabic = paragraph_is_arabic
-
-    # 1. التنسيق المباشر على الـ run
-    size = _extract_size_from_rpr(run._element.rPr, is_arabic)
-    if size is not None:
-        return size
-
-    # 2. نمط الفقرة والأنماط الموروثة منها
-    style = paragraph.style
-    visited = set()
-    while style is not None and style.style_id not in visited:
-        visited.add(style.style_id)
-        size = _extract_size_from_rpr(style._element.find(qn("w:rPr")), is_arabic)
-        if size is not None:
-            return size
-        style = style.base_style
-
-    # 3. الإعداد الافتراضي للمستند (docDefaults)
-    doc_defaults = document.styles.element.find(qn("w:docDefaults"))
-    if doc_defaults is not None:
-        rpr_default = doc_defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
-        size = _extract_size_from_rpr(rpr_default, is_arabic)
-        if size is not None:
-            return size
-
-    return None
 
 
 def check_font_size(document, expected_size):
@@ -411,6 +357,7 @@ def check_font_size(document, expected_size):
 
     return results
 
+
 def run_font_size_checks(document, active_rules):
     """تنفيذ فحوصات حجم الخط وفق المعايير المفعّلة."""
     results = []
@@ -442,7 +389,6 @@ def run_font_size_checks(document, active_rules):
             results.append(result)
 
     return results
-
 
 
 def _extract_font_name_from_rpr(r_pr, language: str):
@@ -654,6 +600,7 @@ def check_font_name(document, expected_font):
 
     return results
 
+
 def run_font_name_checks(document, active_rules):
     """تنفيذ فحوصات نوع الخط وفق المعايير المفعّلة."""
     results = []
@@ -685,7 +632,6 @@ def run_font_name_checks(document, active_rules):
             results.append(result)
 
     return results
-
 
 
 def _get_spacing_from_ppr(ppr):
@@ -722,7 +668,6 @@ def _get_spacing_from_ppr(ppr):
         "kind": "points" if line_rule == "exact" else "at_least",
         "value": line_value / 20
     }
-
 
 
 def _get_paragraph_spacing(paragraph, document):
@@ -872,7 +817,7 @@ def run_line_spacing_checks(document, active_rules):
             results.append(result)
 
     return results
-    
+
 
 def _get_margin_cm(section, side):
     """قراءة هامش الصفحة بالسنتيمتر مع دعم القيم العشرية."""
@@ -891,11 +836,9 @@ def _get_margin_cm(section, side):
     except (TypeError, ValueError):
         return None
 
+
 def run_page_margin_checks(document, rules):
     """فحص هوامش صفحات مستند Word وفق القواعد النشطة."""
-
-    import re
-    from docx.oxml.ns import qn
 
     results = []
 
@@ -1130,7 +1073,7 @@ def run_paper_size_checks(document, rules):
                     "message": (
                         f"القسم {section_number}: "
                         f"حجم الورق الحالي "
-                        f"{actual_width:.2f} × " 
+                        f"{actual_width:.2f} × "
                         f"{actual_height:.2f} سم، "
                         "والمطلوب A4 "
                         "(21.00 × 29.70 سم)."
@@ -1142,12 +1085,8 @@ def run_paper_size_checks(document, rules):
     return results
 
 
-
-
 def run_font_color_checks(document, rules):
     """فحص لون النص: قبول الأسود ودرجاته الداكنة، ورفض الألوان الأخرى."""
-
-    from docx.oxml.ns import qn
 
     results = []
 
@@ -1315,9 +1254,6 @@ def run_font_color_checks(document, rules):
 
 def run_page_numbering_checks(document, rules, file_path):
     """التحقق من وجود حقول ترقيم الصفحات دون الاعتماد على Microsoft Word."""
-
-    import re
-    from docx.oxml.ns import qn
 
     results = []
 
