@@ -250,6 +250,18 @@ def _is_temporary_error(error):
 
     return False
 
+def _normalize_page(value):
+    """تحويل رقم الصفحة إلى عدد صحيح موجب أو None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str):
+        match = re.search(r"\d+", value)
+        if match:
+            num = int(match.group())
+            return num if num > 0 else None
+    return None
 
 # ============================================================
 # قراءة استجابة التحليل الأكاديمي
@@ -326,6 +338,7 @@ def _parse_json_response(response_text):
         "style_suggestions",
         "academic_notes"
     ]
+    
 
     for section in dictionary_sections:
 
@@ -336,7 +349,11 @@ def _parse_json_response(response_text):
             raise ValueError(
                 f"بعض عناصر القسم {section} غير صحيحة."
             )
-
+    for section in dictionary_sections:
+         for item in result[section]:
+             item["page"] = _normalize_page(item.get("page"))
+         
+       
     # الملاحظات العامة نصوص
 
     # توحيد الملاحظات العامة إلى نصوص
@@ -373,60 +390,53 @@ def _parse_json_response(response_text):
 # تقسيم النص إلى أجزاء
 # ============================================================
 
-def split_text_into_chunks(
-    text,
-    chunk_size=CHUNK_SIZE
-):
+PAGE_MARKER_RE = re.compile(r"^===\s*صفحة\s+(\d+)\s*===$")
 
+
+def split_text_into_chunks(text, chunk_size=CHUNK_SIZE):
     paragraphs = text.splitlines()
-
     chunks = []
-
     current_chunk = ""
+    current_page_marker = ""
+
+    def start_new_chunk(initial_text):
+        if (
+            current_page_marker
+            and not PAGE_MARKER_RE.match(initial_text)
+        ):
+            return f"{current_page_marker}\n{initial_text}"
+        return initial_text
 
     for paragraph in paragraphs:
-
         paragraph = paragraph.strip()
-
         if not paragraph:
             continue
 
+        if PAGE_MARKER_RE.match(paragraph):
+            current_page_marker = paragraph
+
         if len(paragraph) > chunk_size:
-
             if current_chunk:
-
                 chunks.append(current_chunk)
-
                 current_chunk = ""
 
-            for start in range(
-                0,
-                len(paragraph),
-                chunk_size
-            ):
-
-                chunks.append(
-                    paragraph[start:start + chunk_size]
-                )
-
+            for start in range(0, len(paragraph), chunk_size):
+                piece = paragraph[start:start + chunk_size]
+                chunks.append(start_new_chunk(piece))
             continue
 
         candidate = (
             current_chunk + "\n" + paragraph
             if current_chunk
-            else paragraph
+            else start_new_chunk(paragraph)
         )
 
         if len(candidate) <= chunk_size:
-
             current_chunk = candidate
-
         else:
-
             if current_chunk:
                 chunks.append(current_chunk)
-
-            current_chunk = paragraph
+            current_chunk = start_new_chunk(paragraph)
 
     if current_chunk:
         chunks.append(current_chunk)
@@ -441,8 +451,8 @@ def split_text_into_chunks(
 
 
 def _build_prompt(chunk, chunk_index, total_chunks):
-    is_first_chunk = chunk_index == 0
-    is_last_chunk = chunk_index == total_chunks - 1
+    is_first_chunk = chunk_index == 1
+    is_last_chunk = chunk_index == total_chunks
 
     if is_last_chunk:
         chunk_position = (
@@ -463,11 +473,16 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 مهمتك تدقيق النص التالي بدقة، مع الحفاظ على المعنى العلمي
 وعدم اختراع معلومات أو أخطاء غير موجودة.
 
-رقم الجزء: {chunk_index + 1} من {total_chunks}
+رقم الجزء: {chunk_index} من {total_chunks}
 هل هو الجزء الأول؟ {"نعم" if is_first_chunk else "لا"}
 هل هو الجزء الأخير؟ {"نعم" if is_last_chunk else "لا"}
 
 {chunk_position}
+
+ملاحظة تقنية مهمة حول ترقيم الصفحات:
+- يحتوي النص على علامات فاصلة مثل `=== صفحة 5 ===` لتحديد رقم الصفحة التي يظهر فيها النص التالي لها.
+- استخدم أقرب علامة `=== صفحة X ===` تسبق كل ملاحظة لتعبئة حقل `"page"` برقم الصفحة كعدد صحيح (أو `null` إذا لم تتوفر علامة صفحة).
+- لا تعتبر علامات `=== صفحة X ===` جزءاً من نص الطالب، ولا تسجل عليها أي أخطاء لغوية أو ترقيمية.
 
 أولاً: الأخطاء اللغوية والإملائية:
 - اكتشف الأخطاء الإملائية والنحوية والصرفية الواضحة.
@@ -487,6 +502,11 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 - لا تحكم على اكتمال المشروع من جزء واحد.
 - لا تخلط بين منهجية المشروع الحالي ومنهجيات الدراسات السابقة.
 
+ثانياً مكرر (الترقيم والمصطلحات والصياغة):
+- سجل أخطاء علامات الترقيم والمسافات الواضحة في `punctuation_errors`.
+- سجل عدم توحيد المصطلحات التقنية في `terminology_notes`.
+- سجل اقتراحات تحسين الصياغة الاختيارية في `style_suggestions`.
+
 ثالثاً: الملاحظات العامة:
 - اذكر الملاحظات العامة المهمة فقط.
 - لا تكرر الملاحظات الموجودة في الأقسام السابقة.
@@ -505,6 +525,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 {{
     "language_errors": [
         {{
+            "page": 1,
             "original": "النص الأصلي",
             "correction": "التصحيح المقترح",
             "reason": "سبب الخطأ والتصحيح",
@@ -513,6 +534,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "punctuation_errors": [
         {{
+            "page": 1,
             "original": "النص الأصلي",
             "correction": "التصحيح المقترح",
             "reason": "سبب الخطأ والتصحيح",
@@ -521,6 +543,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "terminology_notes": [
         {{
+            "page": 1,
             "original": "المصطلح الأصلي",
             "correction": "المصطلح المقترح",
             "reason": "سبب توحيد المصطلح"
@@ -528,6 +551,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "style_suggestions": [
         {{
+            "page": 1,
             "original": "الصياغة الأصلية",
             "correction": "الصياغة المقترحة",
             "reason": "سبب اقتراح تحسين الصياغة"
@@ -535,6 +559,7 @@ def _build_prompt(chunk, chunk_index, total_chunks):
     ],
     "academic_notes": [
         {{
+            "page": 1,
             "title": "عنوان الملاحظة",
             "description": "شرح المشكلة والدليل عليها",
             "suggestion": "اقتراح التحسين",
@@ -550,7 +575,6 @@ def _build_prompt(chunk, chunk_index, total_chunks):
 
 {chunk}
 """
-
 
 
 
@@ -1265,32 +1289,49 @@ def _parse_components_response(response_text):
         if status == "غير مؤكد" and not details:
             details = "لم تتوفر أدلة كافية للحسم، ويُنصح بمراجعة الملف."
 
-        evidence = str(
+evidence = str(
             item.get("evidence", "")
         ).strip()
 
         details = str(
-            item.get("details", "")
+            item.get("details")
+            or item.get("note")
+            or ""
         ).strip()
 
-        # لا نقبل وجود مكون دون دليل.
+        page = _normalize_page(item.get("page"))
 
+        # لا نقبل وجود مكوّن دون دليل.
         if status == "موجود" and not evidence:
             status = "غير مؤكد"
+            details = (
+                details
+                or "لم يقدم Gemini دليلاً نصياً كافياً لإثبات وجود المكوّن."
+            )
 
-        # لا يمكن اعتبار عنصر مطلوب غير مطلوب.
-
+        # إذا كان المكوّن اختيارياً وحالته غير موجود،
+        # يجب معرفة هل ينطبق على المشروع أم لا.
         if (
-            status == "غير مطلوب"
-            and definition["required"]
+            not definition["required"]
+            and status == "غير موجود"
+            and not applicability
         ):
             status = "غير مؤكد"
+            details = (
+                details
+                or "لم يتضح ما إذا كان هذا المكوّن ينطبق على المشروع."
+            )
+
+        # توضيح الحالات التي تحتاج إلى مراجعة.
+        if status == "غير مؤكد" and not details:
+            details = "لم تتوفر أدلة كافية للحسم، ويُنصح بمراجعة الملف."
 
         normalized.append({
             "id": definition["id"],
             "name": definition["name"],
             "required": definition["required"],
             "status": status,
+            "page": page,
             "evidence": evidence,
             "details": details
         })
@@ -1362,7 +1403,7 @@ def _build_components_prompt(project_text):
 2. ابحث عن العناوين والمرادفات ومحتوى الصفحات.
 3. لا تعتبر مجرد ذكر اسم المكوّن داخل فقرة دليلاً على وجود صفحته.
 4. لا تصنف المكوّن على أنه موجود إلا عند وجود دليل واضح ومناسب له.
-5. لا تخترع عناوين أو أدلة أو أرقام صفحات.
+5. لا تخترع عناوين أو أدلة أو أرقام صفحات؛ يحتوي النص على علامات فاصلة مثل `=== صفحة 5 ===` لتحديد رقم الصفحة، فاستخرج رقم الصفحة في حقل "page" من أقرب علامة تسبق المكوّن (كعدد صحيح)، أو ضع null إذا لم تتوفر أو لم يظهر المكوّن. ولا تعتبر علامات الصفحات جزءاً من نص المشروع.
 6. لا تستخدم دليلاً واحداً لإثبات وجود مكوّنين مختلفين.
 7. لا تخلط بين قوائم الجداول وقوائم الأشكال والرسومات.
 8. إذا لم يكن النص المستخرج كافياً للحكم، استخدم "غير مؤكد"
@@ -1504,6 +1545,7 @@ appendices
         {{
             "id": "title_page",
             "status": "موجود",
+            "page": 1,
             "evidence": "مقتطف واضح من النص",
             "details": "توضيح إضافي",
             "applicability": "ينطبق"
@@ -1546,9 +1588,9 @@ def _analyze_component_chunk(
 هذا الجزء ليس المشروع كاملاً، وقد يظهر المكون في جزء آخر.
 
 قواعد خاصة بهذا الفحص الجزئي:
-1. إذا وجدت دليلاً واضحاً على وجود مكون، سجله بحالة "موجود".
+1. إذا وجدت دليلاً واضحاً على وجود مكون، سجله بحالة "موجود" وحدد رقم صفحته في "page".
 2. إذا لم تجد المكون في هذا الجزء، فلا تصنفه "غير موجود".
-3. إذا لم تجد المكون في هذا الجزء، استخدم "غير موجود".
+3. إذا لم تجد المكون في هذا الجزء، استخدم "غير مؤكد" وضع "page": null.
 4. لا تستخدم "غير مطلوب" لمجرد أن المكون لم يظهر في هذا الجزء.
 5. لا تستنتج غياب المكون الاختياري من جزء واحد.
 6. احتفظ بالمقتطفات النصية الدقيقة التي تثبت وجود المكونات.
@@ -1782,7 +1824,11 @@ def analyze_project_components(text):
     # المرحلة الرابعة: تجميع نتائج المكونات
     # --------------------------------------------------------
 
-    final_components = []
+final_components = []
+
+    GENERIC_UNCERTAIN_DETAIL = (
+        "لم تتوفر أدلة كافية للحسم، ويُنصح بمراجعة الملف."
+    )
 
     for definition in PROJECT_COMPONENTS:
 
@@ -1806,12 +1852,25 @@ def analyze_project_components(text):
             if component:
                 component_results.append(component)
 
-        # جمع الأدلة والتفاصيل دون تكرارها.
+        # العناصر التي أثبتت وجود المكوّن بدليل واضح.
+        found_items = [
+            item
+            for item in component_results
+            if item.get("status") == "موجود"
+            and str(item.get("evidence", "")).strip()
+        ]
 
+        found_component = bool(found_items)
+        has_failed_chunks = bool(failed_chunks)
+
+        # جمع الأدلة والصفحات والتفاصيل من الأجزاء ذات الصلة فقط.
         evidences = []
+        pages = []
         details_list = []
 
-        for item in component_results:
+        source_items = found_items if found_component else component_results
+
+        for item in source_items:
 
             evidence = str(
                 item.get("evidence", "")
@@ -1821,27 +1880,24 @@ def analyze_project_components(text):
                 item.get("details", "")
             ).strip()
 
+            page = _normalize_page(item.get("page"))
+
             if evidence and evidence not in evidences:
                 evidences.append(evidence)
 
-            if details and details not in details_list:
+            if page is not None and page not in pages:
+                pages.append(page)
+
+            if (
+                details
+                and details != GENERIC_UNCERTAIN_DETAIL
+                and details not in details_list
+            ):
                 details_list.append(details)
 
-        # هل ظهر المكون في أي جزء؟
-
-        found_component = any(
-            item.get("status") == "موجود"
-            and str(item.get("evidence", "")).strip()
-            for item in component_results
-        )
-
-        # هل يوجد جزء فشل تحليله؟
-
-        has_failed_chunks = bool(failed_chunks)
+        pages.sort()
 
         # تحديد الحالة النهائية.
-
-
         if found_component:
 
             status = "موجود"
@@ -1875,20 +1931,18 @@ def analyze_project_components(text):
                 "جميع الأجزاء. هذا المكون اختياري وفق دليل الكلية."
             )
 
-
         # ----------------------------------------------------
         # معالجة خاصة بالملخصين العربي والإنجليزي
         # ----------------------------------------------------
 
         if component_id == "abstracts" and found_component:
 
-            abstracts_evidence = " ".join(evidences)
-
             details_list.append(
                 "يرجى التأكد من أن الدليل المقدم يثبت وجود "
                 "الملخص العربي والملخص الإنجليزي معاً، "
                 "وليس وجود أحدهما فقط."
             )
+
         if not definition["required"]:
 
             details_list.append(
@@ -1900,6 +1954,8 @@ def analyze_project_components(text):
             "name": definition["name"],
             "required": definition["required"],
             "status": status,
+            "page": pages[0] if pages else None,
+            "pages": pages,
             "evidence": " | ".join(evidences),
             "details": " ".join(dict.fromkeys(details_list))
         })
