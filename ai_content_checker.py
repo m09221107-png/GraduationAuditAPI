@@ -138,7 +138,7 @@ def _format_gemini_result(gemini_result):
             analyses.append(empty_message)
             return
 
-       for item in items:
+        for item in items:
             if isinstance(item, dict):
                 lines = []
 
