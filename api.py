@@ -32,7 +32,7 @@ from audit_engine import (
     run_page_numbering_checks,
 )
 
-from ai_content_checker import analyze_content, analyze_components
+from ai_content_checker import analyze_content
 
 class ChatbotRequest(BaseModel):
     message: str
@@ -870,17 +870,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # فحص مكونات المشروع بواسطة Gemini
     # ========================================================
 
-    components_analysis = None
-    components_analysis_error = None
 
-    try:
-        (
-            components_analysis,
-            components_analysis_error
-        ) = analyze_components(paragraph_texts, paragraph_page_map)
-
-    except Exception as exc:
-        components_analysis_error = str(exc)
 
         print(
             "خطأ فحص مكونات المشروع:",
@@ -910,8 +900,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
 
-        "componentsAnalysis": components_analysis,
-        "componentsAnalysisError": components_analysis_error,
+        
 
         "status": "completed",
         "createdAt": created_at,
@@ -976,7 +965,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
-        "componentsAnalysisError": components_analysis_error,
+
     }
 
 
