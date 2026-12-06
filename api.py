@@ -1,40 +1,39 @@
 """خدمة التدقيق المحلية للموقع الثابت - دون Flask."""
-import os
 import json
+import os
 import tempfile
-import shutil
-import subprocess
-import pymupdf
 import traceback
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import firebase_admin
-from firebase_admin import credentials, firestore, auth as firebase_auth
-from fastapi import FastAPI, UploadFile, File, Header, HTTPException
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.concurrency import run_in_threadpool
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from firebase_admin import auth as firebase_auth
+from firebase_admin import credentials, firestore
 from pydantic import BaseModel
-from chatbot_service import get_chatbot_response
 
+from ai_content_checker import analyze_components, analyze_content
 from audit_engine import (
-    load_docx,
-    get_paragraph_count,
-    get_active_rules,
-    extract_pdf_layout,
     attach_page_numbers,
-    run_font_size_checks,
+    extract_pdf_layout,
+    get_active_rules,
+    get_paragraph_count,
+    load_docx,
+    run_font_color_checks,
     run_font_name_checks,
+    run_font_size_checks,
     run_line_spacing_checks,
     run_page_margin_checks,
-    run_paper_size_checks,
-    run_font_color_checks,
     run_page_numbering_checks,
+    run_paper_size_checks,
 )
+from chatbot_service import get_chatbot_response
 
-from ai_content_checker import analyze_content, analyze_components
+MAX_FILE_SIZE = 20 * 1024 * 1024
+
 
 class ChatbotRequest(BaseModel):
     message: str
@@ -42,36 +41,33 @@ class ChatbotRequest(BaseModel):
 
 class StudentStatusRequest(BaseModel):
     active: bool
-MAX_FILE_SIZE = 20 * 1024 * 1024
+
 
 def initialize_firebase():
     if firebase_admin._apps:
         return firestore.client()
 
     service_account_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
-
     if service_account_json:
         try:
             service_account_info = json.loads(service_account_json)
             credential = credentials.Certificate(service_account_info)
             firebase_admin.initialize_app(credential)
             return firestore.client()
-        except Exception as e:
-            raise RuntimeError(
-                f"فشل إعداد Firebase من متغير البيئة: {e}"
-            )
+        except Exception as exc:
+            raise RuntimeError(f"فشل إعداد Firebase من متغير البيئة: {exc}") from exc
 
     credentials_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-
     if credentials_path and os.path.isfile(credentials_path):
         credential = credentials.Certificate(credentials_path)
         firebase_admin.initialize_app(credential)
         return firestore.client()
 
-    raise RuntimeError(
-        "لم يتم العثور على بيانات اعتماد Firebase."
-    )
+    raise RuntimeError("لم يتم العثور على بيانات اعتماد Firebase.")
+
+
 db = initialize_firebase()
+
 app = FastAPI(title="Graduation Audit API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
@@ -86,13 +82,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
-GMAIL_ADDRESS = "graduationaudit@gmail.com"
-
 
 
 def send_audit_email(recipient, filename, audit_id):
     """إرسال إشعار التدقيق عبر Google Apps Script باستخدام HTTPS."""
-
     script_url = os.environ.get("GMAIL_SCRIPT_URL", "").strip()
     shared_secret = os.environ.get("GMAIL_SCRIPT_SECRET", "").strip()
 
@@ -100,7 +93,10 @@ def send_audit_email(recipient, filename, audit_id):
         print("لم يتم ضبط إعدادات خدمة البريد في Render.", flush=True)
         return False
 
-    if not script_url.startswith("https://script.google.com/macros/s/") or not script_url.endswith("/exec"):
+    if (
+        not script_url.startswith("https://script.google.com/macros/s/")
+        or not script_url.endswith("/exec")
+    ):
         print("رابط خدمة البريد غير صالح.", flush=True)
         return False
 
@@ -108,7 +104,7 @@ def send_audit_email(recipient, filename, audit_id):
         "secret": shared_secret,
         "recipient": recipient,
         "filename": filename,
-        "auditId": audit_id
+        "auditId": audit_id,
     }
 
     request = Request(
@@ -116,9 +112,9 @@ def send_audit_email(recipient, filename, audit_id):
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={
             "Content-Type": "application/json; charset=utf-8",
-            "Accept": "application/json"
+            "Accept": "application/json",
         },
-        method="POST"
+        method="POST",
     )
 
     try:
@@ -156,7 +152,14 @@ def send_audit_email(recipient, filename, audit_id):
         print("خطأ غير متوقع أثناء إرسال البريد:", repr(exc), flush=True)
         return False
 
-def verify_student(authorization: str | None):
+
+def _verify_user(
+    authorization: str | None,
+    expected_role: str,
+    missing_profile_msg: str,
+    inactive_msg: str,
+    wrong_role_msg: str,
+):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="يجب تسجيل الدخول أولًا.")
 
@@ -164,7 +167,10 @@ def verify_student(authorization: str | None):
     try:
         decoded = firebase_auth.verify_id_token(token)
     except Exception:
-        raise HTTPException(status_code=401, detail="انتهت جلسة الدخول أو أن رمز الدخول غير صالح.")
+        raise HTTPException(
+            status_code=401,
+            detail="انتهت جلسة الدخول أو أن رمز الدخول غير صالح.",
+        )
 
     uid = decoded.get("uid")
     if not uid:
@@ -172,68 +178,46 @@ def verify_student(authorization: str | None):
 
     profile_snapshot = db.collection("users").document(uid).get()
     if not profile_snapshot.exists:
-        raise HTTPException(status_code=403, detail="ملف المستخدم غير موجود.")
+        raise HTTPException(status_code=403, detail=missing_profile_msg)
 
     profile = profile_snapshot.to_dict() or {}
     if profile.get("active") is not True:
-        raise HTTPException(status_code=403, detail="الحساب غير نشط.")
-    if profile.get("role") != "student":
-        raise HTTPException(status_code=403, detail="خدمة التدقيق متاحة لحسابات الطلاب فقط.")
+        raise HTTPException(status_code=403, detail=inactive_msg)
+    if profile.get("role") != expected_role:
+        raise HTTPException(status_code=403, detail=wrong_role_msg)
 
     return uid, profile
+
+
+def verify_student(authorization: str | None):
+    return _verify_user(
+        authorization=authorization,
+        expected_role="student",
+        missing_profile_msg="ملف المستخدم غير موجود.",
+        inactive_msg="الحساب غير نشط.",
+        wrong_role_msg="خدمة التدقيق متاحة لحسابات الطلاب فقط.",
+    )
+
 
 def verify_admin(authorization: str | None):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=401,
-            detail="يجب تسجيل الدخول أولاً."
-        )
+    return _verify_user(
+        authorization=authorization,
+        expected_role="admin",
+        missing_profile_msg="ملف المسؤول غير موجود.",
+        inactive_msg="حساب المسؤول غير نشط.",
+        wrong_role_msg="هذه الخدمة مخصصة للمسؤول فقط.",
+    )
 
-    token = authorization.split(" ", 1)[1].strip()
 
-    try:
-        decoded = firebase_auth.verify_id_token(token)
-    except Exception:
-        raise HTTPException(
-            status_code=401,
-            detail="انتهت جلسة الدخول أو أن رمز الدخول غير صالح."
-        )
-
-    uid = decoded.get("uid")
-
-    if not uid:
-        raise HTTPException(
-            status_code=401,
-            detail="تعذر تحديد حساب المستخدم."
-        )
-
-    profile_snapshot = db.collection("users").document(uid).get()
-
-    if not profile_snapshot.exists:
-        raise HTTPException(
-            status_code=403,
-            detail="ملف المسؤول غير موجود."
-        )
-
-    profile = profile_snapshot.to_dict() or {}
-
-    if profile.get("active") is not True:
-        raise HTTPException(
-            status_code=403,
-            detail="حساب المسؤول غير نشط."
-        )
-
-    if profile.get("role") != "admin":
-        raise HTTPException(
-            status_code=403,
-            detail="هذه الخدمة مخصصة للمسؤول فقط."
-        )
-
-    return uid, profile
 def calculate_compliance_percentage(rules, results):
     supported_checks = {
-        "font_size", "font_name", "line_spacing", "margins",
-        "paper_size", "font_color", "page_numbering"
+        "font_size",
+        "font_name",
+        "line_spacing",
+        "margins",
+        "paper_size",
+        "font_color",
+        "page_numbering",
     }
     eligible_rules = {}
     for rule in rules:
@@ -288,219 +272,41 @@ def calculate_compliance_percentage(rules, results):
     }
 
 
-
-
-
-
-
-    def get_paragraph_break_positions(paragraph_element):
-        """جمع مواضع فواصل الصفحات مع إزالة العلامات المكررة."""
-        positions = set()
-        text_length = 0
-        page_break_before = False
-
-        paragraph_properties = paragraph_element.find(W + "pPr")
-
-        if paragraph_properties is not None:
-            page_break_before = (
-                paragraph_properties.find(W + "pageBreakBefore") is not None
-            )
-
-        for element in paragraph_element.iter():
-            if element.tag == W + "t":
-                text_length += len(element.text or "")
-
-            elif element.tag == W + "lastRenderedPageBreak":
-                positions.add(text_length)
-
-            elif element.tag == W + "br":
-                if element.get(W + "type") == "page":
-                    positions.add(text_length)
-
-        return positions, page_break_before
-
-    try:
-        with zipfile.ZipFile(file_path, "r") as docx:
-            root = ET.fromstring(docx.read("word/document.xml"))
-            body = root.find(W + "body")
-
-            if body is None:
-                return {}
-
-            page = 1
-            direct_index = 0
-            previous_section_break = False
-
-            for child in list(body):
-                kind = child.tag.split("}")[-1]
-
-                # معالجة علامات الصفحات داخل الجداول.
-                if kind == "tbl":
-                    for table_paragraph in child.findall(".//" + W + "p"):
-                        break_positions, page_break_before = (
-                            get_paragraph_break_positions(table_paragraph)
-                        )
-
-                        if page_break_before:
-                            page += 1
-
-                        leading_breaks = sum(
-                            1 for position in break_positions if position == 0
-                        )
-
-                        internal_breaks = sum(
-                            1 for position in break_positions if position > 0
-                        )
-
-                        page += leading_breaks + internal_breaks
-
-                    continue
-
-                if kind != "p":
-                    continue
-
-                if direct_index >= len(paragraph_texts):
-                    break
-
-                break_positions, page_break_before = (
-                    get_paragraph_break_positions(child)
-                )
-
-                if page_break_before:
-                    page += 1
-
-                # منع احتساب بداية صفحة مكررة بعد فاصل القسم.
-                if previous_section_break and 0 in break_positions:
-                    break_positions.discard(0)
-
-                leading_breaks = sum(
-                    1 for position in break_positions if position == 0
-                )
-
-                page += leading_breaks
-
-                # الفهرسة تبدأ من الصفر.
-                page_numbers[direct_index] = page
-                direct_index += 1
-
-                internal_breaks = sum(
-                    1 for position in break_positions if position > 0
-                )
-
-                page += internal_breaks
-
-                paragraph_properties = child.find(W + "pPr")
-
-                section_properties = (
-                    paragraph_properties.find(W + "sectPr")
-                    if paragraph_properties is not None
-                    else None
-                )
-
-                previous_section_break = False
-
-                if section_properties is not None:
-                    section_type = section_properties.find(W + "type")
-
-                    section_value = (
-                        section_type.get(W + "val")
-                        if section_type is not None
-                        else "nextPage"
-                    )
-
-                    if section_value == "nextPage":
-                        page += 1
-                        previous_section_break = True
-
-                    elif section_value == "oddPage":
-                        page += 1
-
-                        if page % 2 == 0:
-                            page += 1
-
-                        previous_section_break = True
-
-                    elif section_value == "evenPage":
-                        page += 1
-
-                        if page % 2 == 1:
-                            page += 1
-
-                        previous_section_break = True
-
-                    # continuous و nextColumn لا يبدآن صفحة جديدة بالضرورة.
-
-            print(
-                f"تم تحديد صفحات {len(page_numbers)} فقرة "
-                f"من أصل {len(paragraph_texts)}.",
-                flush=True
-            )
-
-            return page_numbers
-
-    except Exception as exc:
-        print(
-            "تعذر استخراج أرقام الصفحات:",
-            repr(exc),
-            flush=True
-        )
-
-        return {}
-
-
-            
-
-
-
-        
-
-
-
-
-
 def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
-
     document = load_docx(file_path)
-
     paragraph_count = get_paragraph_count(document)
 
-    paragraph_texts = [
-        paragraph.text
-        for paragraph in document.paragraphs
-    ]
+    # تمرير جميع الفقرات دون تصفية الفارغة للحفاظ على تطابق الفهارس مع خريطة الصفحات
+    paragraph_texts = [paragraph.text for paragraph in document.paragraphs]
 
     # ========================================================
     # استخراج عدد الصفحات وخريطة ربط الفقرات بالصفحات (مرة واحدة)
     # ========================================================
-
     total_pages = None
     paragraph_page_map = {}
-    pages_data = []
 
     try:
         layout = extract_pdf_layout(document, file_path)
         total_pages = layout.get("total_pages")
         paragraph_page_map = layout.get("paragraph_page_map") or {}
-        pages_data = layout.get("pages_data") or []
         print(
-            f"تم استخراج تخطيط المستند بنجاح: {total_pages} صفحة.",
-            flush=True
+            f"تم استخراج تخطيط المستند بنجاح: {total_pages} صفحة "
+            f"({len(paragraph_page_map)} فقرة مربوطة).",
+            flush=True,
         )
     except Exception as exc:
         print(
             "تعذر استخراج صفحات PDF عبر LibreOffice:",
             repr(exc),
-            flush=True
+            flush=True,
         )
 
     rules = get_active_rules(db, "final_report")
-
     results = []
 
     # ========================================================
     # فحوصات بنية المشروع والتنسيق
     # ========================================================
-
     checks = [
         run_font_size_checks(document, rules),
         run_font_name_checks(document, rules),
@@ -520,65 +326,40 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
     # حساب الالتزام بمعايير التنسيق
     # ========================================================
+    compliance = calculate_compliance_percentage(rules, results)
 
-    compliance = calculate_compliance_percentage(
-        rules,
-        results
-    )
-
-    results = [
-        item
-        for item in results
-        if not item.get("_complianceOnly")
-    ]
+    results = [item for item in results if not item.get("_complianceOnly")]
 
     # ========================================================
     # تحليل المحتوى الأكاديمي واللغوي بواسطة Gemini
     # ========================================================
-
     content_analysis = None
     content_analysis_error = None
 
     try:
         content_analysis = analyze_content(paragraph_texts, paragraph_page_map)
-
     except Exception as exc:
         content_analysis_error = str(exc)
-
-        print(
-            "خطأ تحليل المحتوى:",
-            repr(exc),
-            flush=True
-        )
+        print("خطأ تحليل المحتوى:", repr(exc), flush=True)
 
     # ========================================================
     # فحص مكونات المشروع بواسطة Gemini
     # ========================================================
-
     components_analysis = None
     components_analysis_error = None
 
     try:
-        (
-            components_analysis,
-            components_analysis_error
-        ) = analyze_components(paragraph_texts, paragraph_page_map)
-
+        components_analysis, components_analysis_error = analyze_components(
+            paragraph_texts, paragraph_page_map
+        )
     except Exception as exc:
         components_analysis_error = str(exc)
-
-        print(
-            "خطأ فحص مكونات المشروع:",
-            repr(exc),
-            flush=True
-        )
+        print("خطأ فحص مكونات المشروع:", repr(exc), flush=True)
 
     # ========================================================
     # حفظ تقرير التدقيق في Firestore
     # ========================================================
-
     audit_ref = db.collection("audits").document()
-
     created_at = datetime.now(timezone.utc)
 
     audit_data = {
@@ -588,17 +369,13 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "documentType": "final_report",
         "paragraphCount": paragraph_count,
         "pageCount": total_pages,
-
         "results": results,
         "compliance": compliance,
         "issueCount": len(results),
-
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
-
         "componentsAnalysis": components_analysis,
         "componentsAnalysisError": components_analysis_error,
-
         "status": "completed",
         "createdAt": created_at,
     }
@@ -608,52 +385,36 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
     # إنشاء إشعار داخل الموقع
     # ========================================================
-
     notification_ref = db.collection("notifications").document()
-
-    notification_ref.set({
-        "uid": uid,
-        "userId": uid,
-        "title": "اكتمل تدقيق ملفك",
-        "message": (
-            f"اكتمل تدقيق الملف {filename}، "
-            "ويمكنك الآن الاطلاع على النتائج."
-        ),
-        "type": "audit",
-        "isRead": False,
-        "auditId": audit_ref.id,
-        "createdAt": created_at,
-    })
+    notification_ref.set(
+        {
+            "uid": uid,
+            "userId": uid,
+            "title": "اكتمل تدقيق ملفك",
+            "message": (
+                f"اكتمل تدقيق الملف {filename}، "
+                "ويمكنك الآن الاطلاع على النتائج."
+            ),
+            "type": "audit",
+            "isRead": False,
+            "auditId": audit_ref.id,
+            "createdAt": created_at,
+        }
+    )
 
     # ========================================================
     # إرسال رسالة إلى البريد الإلكتروني للطالب
     # ========================================================
-
     student_email = profile.get("email")
-
     if student_email:
-        email_sent = send_audit_email(
-            student_email,
-            filename,
-            audit_ref.id
-        )
-
-        print(
-            "حالة إرسال البريد:",
-            email_sent,
-            flush=True
-        )
-
+        email_sent = send_audit_email(student_email, filename, audit_ref.id)
+        print("حالة إرسال البريد:", email_sent, flush=True)
     else:
-        print(
-            "لم يتم العثور على بريد الطالب في Firebase.",
-            flush=True
-        )
+        print("لم يتم العثور على بريد الطالب في Firebase.", flush=True)
 
     # ========================================================
     # إرجاع نتيجة عملية التدقيق
     # ========================================================
-
     return {
         "success": True,
         "auditId": audit_ref.id,
@@ -667,45 +428,39 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     }
 
 
-
-
-
-
 @app.get("/api/health")
 def health():
     return {"success": True, "service": "graduation-audit-api"}
+
+
 @app.get("/api/admin/students")
-def get_admin_students(
-    authorization: str | None = Header(default=None),
-):
+def get_admin_students(authorization: str | None = Header(default=None)):
     verify_admin(authorization)
 
     students = []
-
-    students_ref = db.collection("users").where(
-        "role", "==", "student"
-    ).stream()
+    students_ref = (
+        db.collection("users").where("role", "==", "student").stream()
+    )
 
     for student_doc in students_ref:
         student = student_doc.to_dict() or {}
-
         created_at = student.get("createdAt")
 
-        students.append({
-            "uid": student_doc.id,
-            "fullname": student.get("fullname", ""),
-            "email": student.get("email", ""),
-            "active": student.get("active") is True,
-            "createdAt": (
-                created_at.isoformat()
-                if hasattr(created_at, "isoformat")
-                else None
-            ),
-        })
+        students.append(
+            {
+                "uid": student_doc.id,
+                "fullname": student.get("fullname", ""),
+                "email": student.get("email", ""),
+                "active": student.get("active") is True,
+                "createdAt": (
+                    created_at.isoformat()
+                    if hasattr(created_at, "isoformat")
+                    else None
+                ),
+            }
+        )
 
-    students.sort(
-        key=lambda item: item["fullname"].lower()
-    )
+    students.sort(key=lambda item: item["fullname"].lower())
 
     return {
         "success": True,
@@ -714,6 +469,8 @@ def get_admin_students(
         "active": sum(1 for s in students if s["active"]),
         "inactive": sum(1 for s in students if not s["active"]),
     }
+
+
 @app.patch("/api/admin/students/{student_uid}/status")
 def update_student_status(
     student_uid: str,
@@ -726,24 +483,22 @@ def update_student_status(
     student_snapshot = student_ref.get()
 
     if not student_snapshot.exists:
-        raise HTTPException(
-            status_code=404,
-            detail="حساب الطالب غير موجود."
-        )
+        raise HTTPException(status_code=404, detail="حساب الطالب غير موجود.")
 
     student = student_snapshot.to_dict() or {}
-
     if student.get("role") != "student":
         raise HTTPException(
             status_code=403,
-            detail="يمكن تغيير حالة حسابات الطلاب فقط."
+            detail="يمكن تغيير حالة حسابات الطلاب فقط.",
         )
 
-    student_ref.update({
-        "active": request.active,
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-        "updatedBy": admin_uid,
-    })
+    student_ref.update(
+        {
+            "active": request.active,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+            "updatedBy": admin_uid,
+        }
+    )
 
     return {
         "success": True,
@@ -754,17 +509,22 @@ def update_student_status(
             if request.active
             else "تم تعطيل حساب الطالب بنجاح."
         ),
-    }    
+    }
+
 
 @app.post("/api/audits")
 def create_audit(
     project_file: UploadFile = File(...),
     authorization: str | None = Header(default=None),
 ):
-    uid, _profile = verify_student(authorization)
+    uid, profile = verify_student(authorization)
     filename = (project_file.filename or "").strip()
+
     if not filename.lower().endswith(".docx"):
-        raise HTTPException(status_code=400, detail="يسمح برفع ملفات Word بصيغة DOCX فقط.")
+        raise HTTPException(
+            status_code=400,
+            detail="يسمح برفع ملفات Word بصيغة DOCX فقط.",
+        )
 
     suffix = Path(filename).suffix.lower()
     temp_path = None
@@ -773,14 +533,17 @@ def create_audit(
         if not content:
             raise HTTPException(status_code=400, detail="الملف فارغ.")
         if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail="حجم الملف يتجاوز 20 ميجابايت.")
+            raise HTTPException(
+                status_code=413,
+                detail="حجم الملف يتجاوز 20 ميجابايت.",
+            )
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp:
             temp.write(content)
             temp_path = temp.name
 
         try:
-            result = perform_audit(temp_path, Path(filename).name, uid, _profile)
+            return perform_audit(temp_path, Path(filename).name, uid, profile)
         except HTTPException:
             raise
         except Exception as exc:
@@ -788,15 +551,20 @@ def create_audit(
             print("Audit failed:", repr(exc), flush=True)
             raise HTTPException(
                 status_code=500,
-                detail="تعذر تنفيذ التدقيق. راجعي رسائل خدمة التدقيق في Terminal.",
+                detail="تعذر تدقيق الملف , حاول مرة أخرى.",
             )
-        return result
     finally:
         if temp_path and os.path.exists(temp_path):
-            try: os.remove(temp_path)
-            except OSError: pass
-        try: project_file.file.close()
-        except Exception: pass
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        try:
+            project_file.file.close()
+        except Exception:
+            pass
+
+
 @app.post("/api/chatbot")
 def chatbot_reply(
     request: ChatbotRequest,
@@ -805,27 +573,20 @@ def chatbot_reply(
     verify_student(authorization)
 
     message = request.message.strip()
-
     if not message:
         raise HTTPException(status_code=400, detail="يرجى كتابة السؤال أولًا.")
-
     if len(message) > 1000:
-        raise HTTPException(status_code=400, detail="السؤال طويل جدًا. يرجى اختصاره.")
+        raise HTTPException(
+            status_code=400,
+            detail="السؤال طويل جدًا. يرجى اختصاره.",
+        )
 
     try:
         reply = get_chatbot_response(message)
         return {"success": True, "reply": reply}
-
     except Exception as exc:
         print("Chatbot error:", repr(exc), flush=True)
         raise HTTPException(
             status_code=500,
-            detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى."
-        )
-
-
-        print(
-            f"القسم {section_index + 1}: "
-            f"الفقرة {start_index}، "
-            f"الصفحة التقديرية: {pages.get(start_index)}"
+            detail="تعذر الحصول على إجابة حاليًا. يرجى المحاولة مرة أخرى.",
         )
