@@ -785,32 +785,47 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         paragraph.text
         for paragraph in document.paragraphs
     ]
+
     # ========================================================
     # استخراج عدد الصفحات وخريطة ربط الفقرات بالصفحات
     # ========================================================
+
     total_pages = None
     paragraph_page_map = {}
 
     try:
-        page_numbers_0based, total_pages = get_pdf_page_data(file_path, paragraph_texts)
+        page_numbers_0based, total_pages = get_pdf_page_data(
+            file_path,
+            paragraph_texts
+        )
+
         current_page = 1
+
         for idx in range(len(paragraph_texts)):
             if idx in page_numbers_0based:
                 current_page = page_numbers_0based[idx]
-            # مفتاح يبدأ من 1 ليتوافق مع فقرات التدقيق والتحليل
+
+            # المفاتيح تبدأ من 1 لتتوافق مع فقرات التدقيق والتحليل.
             paragraph_page_map[idx + 1] = current_page
+
     except Exception as exc:
-        print("تعذر استخراج خريطة الصفحات:", repr(exc), flush=True)
+        print(
+            "تعذر استخراج خريطة الصفحات:",
+            repr(exc),
+            flush=True
+        )
+
+    # ========================================================
+    # تحميل قواعد التدقيق
+    # ========================================================
 
     rules = get_active_rules(db, "final_report")
 
     results = []
 
     # ========================================================
-    # فحوصات بنية المشروع والتنسيق
+    # فحوصات التنسيق
     # ========================================================
-
-    
 
     checks = [
         run_font_size_checks(document, rules),
@@ -824,16 +839,27 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     for check_results in checks:
         results.extend(check_results)
+
+    # ========================================================
+    # ربط نتائج التدقيق بأرقام الصفحات
+    # ========================================================
+
     for item in results:
         p_num = item.get("paragraph")
+
         if isinstance(p_num, int) and paragraph_page_map:
-            # بعض الفحوصات تبدأ من 0 وأخرى من 1
-            page_num = paragraph_page_map.get(p_num) or paragraph_page_map.get(p_num + 1)
+
+            # بعض الفحوصات تبدأ من 0 وأخرى من 1.
+            page_num = (
+                paragraph_page_map.get(p_num)
+                or paragraph_page_map.get(p_num + 1)
+            )
+
             if page_num is not None:
                 item["page"] = page_num
 
     # ========================================================
-    # حساب الالتزام بمعايير التنسيق
+    # حساب نسبة الالتزام بمعايير التنسيق
     # ========================================================
 
     compliance = calculate_compliance_percentage(
@@ -841,11 +867,29 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         results
     )
 
+    # إزالة النتائج المستخدمة لحساب الالتزام فقط.
     results = [
         item
         for item in results
         if not item.get("_complianceOnly")
     ]
+
+    # ========================================================
+    # تحديد الصفحات التي تحتاج إلى مراجعة
+    # ========================================================
+
+    pages_needing_review = sorted({
+        item.get("page")
+        for item in results
+        if (
+            isinstance(item.get("page"), int)
+            and item.get("status") in (
+                "warning",
+                "review",
+                "error"
+            )
+        )
+    })
 
     # ========================================================
     # تحليل المحتوى الأكاديمي واللغوي بواسطة Gemini
@@ -855,25 +899,16 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
-        content_analysis = analyze_content(paragraph_texts, paragraph_page_map)
+        content_analysis = analyze_content(
+            paragraph_texts,
+            paragraph_page_map
+        )
 
     except Exception as exc:
         content_analysis_error = str(exc)
 
         print(
             "خطأ تحليل المحتوى:",
-            repr(exc),
-            flush=True
-        )
-
-    # ========================================================
-    # فحص مكونات المشروع بواسطة Gemini
-    # ========================================================
-
-
-
-        print(
-            "خطأ فحص مكونات المشروع:",
             repr(exc),
             flush=True
         )
@@ -900,7 +935,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "contentAnalysis": content_analysis,
         "contentAnalysisError": content_analysis_error,
 
-        
+        "pagesNeedingReview": pages_needing_review,
 
         "status": "completed",
         "createdAt": created_at,
@@ -965,7 +1000,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "issueCount": len(results),
         "compliance": compliance,
         "contentAnalysisError": content_analysis_error,
-
+        "pagesNeedingReview": pages_needing_review,
     }
 
 
