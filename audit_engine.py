@@ -12,19 +12,92 @@ from pathlib import Path
 import fitz  # PyMuPDF
 
 
-def _normalize_for_match(text: str) -> str:
-    """تطبيع النص العربي والإنجليزي لمطابقة فقرات Word مع صفحات PDF بدقة."""
+_ARABIC_DIGITS_MAP = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789",
+)
+_DIACRITICS_AND_BIDI_RE = re.compile(
+    r"[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"
+)
+
+
+def _normalize_base(text: str) -> str:
+    """تطبيع النص العربي والإنجليزي والأرقام مع إزالة التشكيل وعلامات الاتجاه."""
     if not text:
         return ""
-    # تحويل أشكال العرض العربية (Presentation Forms) إلى أحرف قياسية
     text = unicodedata.normalize("NFKC", text)
-    # إزالة التشكيل والتطويل
-    text = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", text)
-    text = re.sub(r"[أإآ]", "ا", text)
-    text = text.replace("ة", "ه").replace("ى", "ي")
-    # الإبقاء على الحروف والأرقام فقط لتفادي فروق علامات الترقيم والمسافات
-    text = re.sub(r"[^\w\u0600-\u06FF]+", "", text)
+    text = text.translate(_ARABIC_DIGITS_MAP)
+    text = _DIACRITICS_AND_BIDI_RE.sub("", text)
+    text = re.sub(r"[أإآٱ]", "ا", text)
+    text = text.replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي")
     return text.lower()
+
+
+def _normalize_for_match(text: str) -> str:
+    """تطبيع مدمج دون مسافات أو علامات ترقيم للمطابقة السريعة."""
+    base = _normalize_base(text)
+    return re.sub(r"[^\w\u0600-\u06FF]+", "", base)
+
+
+def _tokenize_for_match(text: str) -> list[str]:
+    """استخراج الكلمات المطبّعة للمطابقة المقاومة لعكس ترتيب النص العربي في PDF."""
+    base = _normalize_base(text)
+    return re.findall(r"[\w\u0600-\u06FF]+", base)
+
+
+def _extract_page_body_text(page) -> str:
+    """استخراج نص الصفحة مع استبعاد الرأس والتذييل لمنع القفز الخاطئ بين الصفحات."""
+    page_height = page.rect.height or 1.0
+    top_cut = page_height * 0.06
+    bottom_cut = page_height * 0.94
+
+    body_chunks = []
+    for block in page.get_text("blocks"):
+        # block = (x0, y0, x1, y1, text, block_no, block_type)
+        if len(block) < 7 or block[6] != 0:
+            continue
+        _x0, y0, _x1, y1, text = block[:5]
+        if y1 <= top_cut or y0 >= bottom_cut:
+            continue
+        cleaned = (text or "").strip()
+        if cleaned:
+            body_chunks.append(cleaned)
+
+    return "\n".join(body_chunks) if body_chunks else (page.get_text("text") or "")
+
+
+def _page_matches_paragraph(
+    norm_p: str,
+    p_tokens: list[str],
+    page_compact: str,
+    page_token_set: set[str],
+    strict: bool = False,
+) -> bool:
+    """التحقق من تطابق فقرة Word مع صفحة PDF مع دعم النص المعكوس في PyMuPDF."""
+    if not norm_p or not page_compact:
+        return False
+
+    probe_len = min(len(norm_p), 36)
+    probes = [norm_p[:probe_len]]
+    if len(norm_p) >= 72:
+        mid = len(norm_p) // 2
+        probes.append(norm_p[mid - 16 : mid + 20])
+
+    for probe in probes:
+        if probe in page_compact or probe[::-1] in page_compact:
+            return True
+
+    # مطابقة بديلة على مستوى الكلمات عند تغيّر ترتيب الكلمات بين العربية والإنجليزية
+    long_tokens = [tok for tok in p_tokens if len(tok) >= 3]
+    if len(long_tokens) >= 3:
+        hits = sum(1 for tok in long_tokens if tok in page_token_set)
+        ratio = hits / len(long_tokens)
+        return ratio >= (0.80 if strict else 0.70)
+
+    if not strict and len(long_tokens) == 2:
+        return all(tok in page_token_set for tok in long_tokens)
+
+    return False
 
 
 def convert_docx_to_pdf(docx_path: str, output_dir: str) -> str:
@@ -62,9 +135,9 @@ def convert_docx_to_pdf(docx_path: str, output_dir: str) -> str:
 def extract_pdf_layout(document, docx_path: str) -> dict:
     """
     تحويل المستند إلى PDF مؤقت وإرجاع:
-    - total_pages: عدد الصفحات الحقيقي 100%
+    - total_pages: عدد الصفحات الحقيقي
     - paragraph_page_map: قاموس {رقم_الفقرة_بدءاً_من_1: رقم_الصفحة}
-    - pages_data: قائمة الصفحات بنصوصها (جاهزة للتدقيق اللغوي عبر Gemini وتحليل المكونات)
+    - pages_data: قائمة الصفحات بنصوصها
     """
     with tempfile.TemporaryDirectory() as tmp_dir:
         pdf_path = convert_docx_to_pdf(docx_path, tmp_dir)
@@ -73,18 +146,27 @@ def extract_pdf_layout(document, docx_path: str) -> dict:
         total_pages = len(pdf_doc)
         pages_data = []
         normalized_pages = []
+        page_token_sets = []
 
         for idx in range(total_pages):
-            page_text = pdf_doc[idx].get_text("text") or ""
+            page = pdf_doc[idx]
+            full_text = (page.get_text("text") or "").strip()
+            body_text = _extract_page_body_text(page)
+
             pages_data.append({
                 "page": idx + 1,
-                "text": page_text.strip(),
+                "text": full_text,
             })
-            normalized_pages.append(_normalize_for_match(page_text))
+
+            normalized_pages.append(_normalize_for_match(body_text))
+            tokens = _tokenize_for_match(body_text)
+            # تضمين الكلمة وعكسها لتفادي مشكلة عرض الأحرف العربية المعكوسة في PDF
+            token_set = set(tokens)
+            token_set.update(tok[::-1] for tok in tokens if len(tok) >= 3)
+            page_token_sets.append(token_set)
 
         pdf_doc.close()
 
-    # بناء خريطة ربط كل فقرة في Word برقم صفحتها في PDF بالتسلسل
     paragraph_page_map = {}
     current_page = 1
 
@@ -95,21 +177,34 @@ def extract_pdf_layout(document, docx_path: str) -> dict:
             paragraph_page_map[p_idx] = current_page
             continue
 
-        # نأخذ عينة من بداية الفقرة للمطابقة (لتجنب مشكلة انقسام الفقرة على صفحتين)
-        probe = norm_p[:45] if len(norm_p) >= 12 else norm_p
+        p_tokens = _tokenize_for_match(paragraph.text)
         found_page = None
 
-        # البحث أولاً في نافذة قريبة (الصفحة الحالية + 5 صفحات تالية) لمنع القفز الخاطئ
-        window_end = min(total_pages, current_page + 5)
+        # الفقرات القصيرة جدًا تُفحص فقط في نطاق قريب جدًا لمنع القفز الخاطئ
+        near_span = 2 if len(norm_p) < 12 else 4
+        window_end = min(total_pages, current_page + near_span)
+
         for page_num in range(current_page, window_end + 1):
-            if probe in normalized_pages[page_num - 1]:
+            if _page_matches_paragraph(
+                norm_p,
+                p_tokens,
+                normalized_pages[page_num - 1],
+                page_token_sets[page_num - 1],
+                strict=False,
+            ):
                 found_page = page_num
                 break
 
-        # إذا لم يُعثر عليه في النافذة القريبة (مثلاً بسبب صفحات صور أو جداول)، نوسّع البحث للأمام
-        if found_page is None and len(probe) >= 10:
+        # توسعة البحث للأمام فقط للفقرات الطويلة والمميزة (مثل ما بعد صفحات الصور/الجداول)
+        if found_page is None and len(norm_p) >= 18:
             for page_num in range(window_end + 1, total_pages + 1):
-                if probe in normalized_pages[page_num - 1]:
+                if _page_matches_paragraph(
+                    norm_p,
+                    p_tokens,
+                    normalized_pages[page_num - 1],
+                    page_token_sets[page_num - 1],
+                    strict=True,
+                ):
                     found_page = page_num
                     break
 
@@ -192,22 +287,42 @@ def _extract_size_from_rpr(rpr, is_arabic: bool):
             val = el.get(qn("w:val"))
             if val:
                 try:
-                    return float(val) / 2.0  # في Word القيمة تُخزّن بنصف نقطة
+                    return float(val) / 2.0
                 except ValueError:
                     pass
     return None
 
 
-def _get_effective_font_size(run, paragraph, document):
-    """استخراج حجم الخط الفعلي للـ run (المباشر ثم النمط ثم الإعداد الافتراضي)."""
-    is_arabic = bool(re.search(r"[\u0600-\u06FF]", run.text or ""))
+def _get_effective_font_size(run, paragraph, document, paragraph_is_arabic: bool = True):
+    """استخراج حجم الخط الفعلي للـ run (المباشر ثم نمط الحرف ثم نمط الفقرة ثم الافتراضي)."""
+    run_text = run.text or ""
+    has_arabic = bool(re.search(r"[\u0600-\u06FF]", run_text))
+    has_latin = bool(re.search(r"[A-Za-z]", run_text))
+
+    if has_arabic:
+        is_arabic = True
+    elif has_latin:
+        is_arabic = False
+    else:
+        # للأرقام والرموز نستخدم اللغة الغالبة في الفقرة بدل افتراض اللاتينية
+        is_arabic = paragraph_is_arabic
 
     # 1. التنسيق المباشر على الـ run
     size = _extract_size_from_rpr(run._element.rPr, is_arabic)
     if size is not None:
         return size
 
-    # 2. نمط الفقرة والأنماط التي يرث منها
+    # 2. نمط الحرف (Character Style) والأنماط الموروثة منه
+    char_style = run.style
+    visited_char = set()
+    while char_style is not None and char_style.style_id not in visited_char:
+        visited_char.add(char_style.style_id)
+        size = _extract_size_from_rpr(char_style._element.find(qn("w:rPr")), is_arabic)
+        if size is not None:
+            return size
+        char_style = char_style.base_style
+
+    # 3. نمط الفقرة والأنماط التي يرث منها
     style = paragraph.style
     visited = set()
     while style is not None and style.style_id not in visited:
@@ -217,7 +332,7 @@ def _get_effective_font_size(run, paragraph, document):
             return size
         style = style.base_style
 
-    # 3. الإعداد الافتراضي للمستند (docDefaults)
+    # 4. الإعداد الافتراضي للمستند (docDefaults)
     doc_defaults = document.styles.element.find(qn("w:docDefaults"))
     if doc_defaults is not None:
         rpr_default = doc_defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
@@ -226,8 +341,121 @@ def _get_effective_font_size(run, paragraph, document):
             return size
 
     return None
+
+
+def _is_excluded_from_body_font_size(paragraph, paragraph_text: str) -> bool:
+    """استثناء العناوين الرئيسية والفرعية والتسميات والفهارس من فحص حجم نص المتن."""
+    # 1. استثناء حسب نمط الفقرة في Word
+    style = paragraph.style
+    if style is not None:
+        style_key = f"{style.name or ''} {style.style_id or ''}".lower()
+        excluded_style_keywords = (
+            "heading",
+            "title",
+            "subtitle",
+            "toc",
+            "caption",
+            "header",
+            "footer",
+            "footnote",
+            "endnote",
+            "عنوان",
+            "فهرس",
+        )
+        if any(keyword in style_key for keyword in excluded_style_keywords):
+            return True
+
+        # فحص وجود outlineLvl داخل النمط
+        style_ppr = style._element.find(qn("w:pPr"))
+        if style_ppr is not None and style_ppr.find(qn("w:outlineLvl")) is not None:
+            return True
+
+    # 2. فحص وجود outlineLvl مباشر على الفقرة (تُعامل كعنوان في هيكل المستند)
+    ppr = paragraph._p.pPr
+    if ppr is not None and ppr.find(qn("w:outlineLvl")) is not None:
+        return True
+
+    # 3. استثناء عناوين الأبواب والفصول والأقسام القياسية
+    compact_text = (
+        paragraph_text.replace(" ", "")
+        .replace("ـ", "")
+        .replace("\u00a0", "")
+    )
+    compact_text = re.sub(r"[أإآٱ]", "ا", compact_text)
+
+    chapter_prefixes = (
+        "البابالاول",
+        "البابالثاني",
+        "البابالثالث",
+        "البابالرابع",
+        "البابالخامس",
+        "البابالسادس",
+        "الفصلالاول",
+        "الفصلالثاني",
+        "الفصلالثالث",
+        "الفصلالرابع",
+        "الفصلالخامس",
+        "الفصلالسادس",
+    )
+    if any(compact_text.startswith(prefix) for prefix in chapter_prefixes):
+        return True
+
+    # عناوين الأقسام القصيرة فقط (حتى لا يُستثنى نص متن يبدأ بنفس الكلمة)
+    if len(paragraph_text) <= 80:
+        section_titles = (
+            "المقدمه",
+            "الملخص",
+            "المستخلص",
+            "الاهداء",
+            "الشكر والتقدير",
+            "شكروتقدير",
+            "فهرسالمحتويات",
+            "قائمهالمحتويات",
+            "قائمهالاشكال",
+            "قائمهالجداول",
+            "قائمهالمختصرات",
+            "المراجع",
+            "المصادر",
+            "الملاحق",
+            "الملحق",
+        )
+        compact_tamarbuta = compact_text.replace("ة", "ه")
+        if any(
+            compact_tamarbuta.startswith(title.replace(" ", ""))
+            for title in section_titles
+        ):
+            return True
+
+        if re.match(
+            r"^(?:abstract|acknowledg?ments?|dedication|table of contents|"
+            r"list of (?:figures|tables)|references|appendix|chapter\s+\w+)",
+            paragraph_text,
+            re.IGNORECASE,
+        ):
+            return True
+
+    # 4. استثناء تسميات الأشكال والجداول
+    if len(paragraph_text) <= 180 and re.match(
+        r"^(?:ال)?(?:شكل|جدول|صورة|رسم|مخطط)\s*[\(\[\-:]?\s*[\d٠-٩]|"
+        r"^(?:figure|fig\.?|table)\s*[\(\[\-:]?\s*\d",
+        paragraph_text,
+        re.IGNORECASE,
+    ):
+        return True
+
+    # 5. استثناء العناوين الفرعية المرقّمة القصيرة مثل: 1.2 أهداف النظام
+    if len(paragraph_text) <= 100 and re.match(
+        r"^[\d٠-٩]+(?:[\.\-][\d٠-٩]+)+\s+\S",
+        paragraph_text,
+    ):
+        if not paragraph_text.endswith((".", "،", "؛")):
+            return True
+
+    return False
+
+
 def check_font_size(document, expected_size):
-    """فحص حجم النص الأساسي مع استثناء عناوين الفصول."""
+    """فحص حجم النص الأساسي مع استثناء العناوين والتسميات والرموز المنفصلة."""
     results = []
 
     try:
@@ -239,56 +467,45 @@ def check_font_size(document, expected_size):
             "message": "قيمة حجم الخط المطلوبة غير صالحة."
         }]
 
-    chapter_titles = (
-        "الباب الأول: المقدمة",
-        "الباب الثاني",
-        "الباب الثالث",
-        "الباب الرابع",
-        "الباب الخامس",
-        "الفصل الأول",
-        "الفصل الثاني",
-        "الفصل الثالث",
-        "الفصل الرابع",
-        "الفصل الخامس",
-    )
-
-    for paragraph_index, paragraph in enumerate(
-        document.paragraphs, start=1
-    ):
+    for paragraph_index, paragraph in enumerate(document.paragraphs, start=1):
         paragraph_text = paragraph.text.strip()
 
         if not paragraph_text:
             continue
 
-        # توحيد المسافات قبل مقارنة عناوين الفصول.
-        normalized_text = (
-            paragraph_text.replace(" ", "")
-            .replace("ـ", "")
-            .replace("\u00a0", "")
-        )
-
-        normalized_titles = tuple(
-            title.replace(" ", "").replace("ـ", "")
-            for title in chapter_titles
-        )
-
-        if any(
-            normalized_text.startswith(title)
-            for title in normalized_titles
-        ):
+        if _is_excluded_from_body_font_size(paragraph, paragraph_text):
             continue
+
+        arabic_chars = len(re.findall(r"[\u0600-\u06FF]", paragraph_text))
+        latin_chars = len(re.findall(r"[A-Za-z]", paragraph_text))
+        paragraph_is_arabic = arabic_chars >= latin_chars
 
         incorrect_sizes = set()
 
         for run in paragraph.runs:
-            if not run.text.strip():
+            run_text = run.text.strip()
+            if not run_text:
                 continue
 
-            actual_size = _get_effective_font_size(run, paragraph, document)
+            # تجاهل الـ runs التي تحتوي على علامات ترقيم أو رموز فقط دون حروف أو أرقام
+            if not re.search(r"[\u0600-\u06FFA-Za-z0-9٠-٩]", run_text):
+                continue
+
+            actual_size = _get_effective_font_size(
+                run, paragraph, document, paragraph_is_arabic
+            )
             if actual_size is None:
                 continue
 
             if abs(actual_size - expected_size) > 0.01:
+                # إذا كان الـ run أرقامًا فقط، نقبلها إن طابقت القيمة بالاتجاه الآخر (sz أو szCs)
+                if not re.search(r"[\u0600-\u06FFA-Za-z]", run_text):
+                    alt_size = _get_effective_font_size(
+                        run, paragraph, document, not paragraph_is_arabic
+                    )
+                    if alt_size is not None and abs(alt_size - expected_size) <= 0.01:
+                        continue
+
                 incorrect_sizes.add(actual_size)
 
         for actual_size in sorted(incorrect_sizes):
@@ -301,7 +518,7 @@ def check_font_size(document, expected_size):
                 "actual": actual_size,
                 "message": (
                     f"حجم الخط في الفقرة {paragraph_index} "
-                    f"هو {actual_size} بدلًا من {expected_size}."
+                    f"هو {actual_size:g} بدلًا من {expected_size:g}."
                 )
             })
 
@@ -342,11 +559,64 @@ def run_font_size_checks(document, active_rules):
 
 
 
+def _extract_font_name_from_rpr(r_pr, language: str):
+    """قراءة اسم الخط من rPr حسب اللغة."""
+    if r_pr is None or r_pr.rFonts is None:
+        return None
+    r_fonts = r_pr.rFonts
+    if language == "arabic":
+        return (
+            r_fonts.get(qn("w:cs"))
+            or r_fonts.get(qn("w:eastAsia"))
+            or r_fonts.get(qn("w:ascii"))
+            or r_fonts.get(qn("w:hAnsi"))
+        )
+    return r_fonts.get(qn("w:ascii")) or r_fonts.get(qn("w:hAnsi"))
+
+
+def _get_effective_font_name(run, paragraph, document, language: str):
+    """استخراج اسم الخط الفعلي (المباشر ثم نمط الحرف ثم نمط الفقرة ثم الافتراضي)."""
+    font_name = _extract_font_name_from_rpr(run._element.rPr, language)
+    if font_name:
+        return font_name
+
+    if run.font.name:
+        return run.font.name
+
+    char_style = run.style
+    visited_char = set()
+    while char_style is not None and char_style.style_id not in visited_char:
+        visited_char.add(char_style.style_id)
+        font_name = _extract_font_name_from_rpr(
+            char_style._element.find(qn("w:rPr")), language
+        )
+        if font_name:
+            return font_name
+        char_style = char_style.base_style
+
+    style = paragraph.style
+    visited = set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id)
+        font_name = _extract_font_name_from_rpr(
+            style._element.find(qn("w:rPr")), language
+        )
+        if font_name:
+            return font_name
+        style = style.base_style
+
+    doc_defaults = document.styles.element.find(qn("w:docDefaults"))
+    if doc_defaults is not None:
+        rpr_default = doc_defaults.find(f"{qn('w:rPrDefault')}/{qn('w:rPr')}")
+        font_name = _extract_font_name_from_rpr(rpr_default, language)
+        if font_name:
+            return font_name
+
+    return None
+
+
 def check_font_name(document, expected_font):
-    """فحص نوع الخط مع تجميع أجزاء الكلمات المتصلة داخل الفقرة."""
-
-    import re
-
+    """فحص نوع الخط مع تجميع العبارات المتصلة وتوحيد الملاحظات داخل الفقرة الواحدة."""
     if not isinstance(expected_font, str) or not expected_font.strip():
         return [{
             "check": "font_name",
@@ -364,47 +634,17 @@ def check_font_name(document, expected_font):
     else:
         target_language = "all"
 
-    def get_run_font_name(run, language):
-        r_pr = run._element.rPr
-
-        if r_pr is not None and r_pr.rFonts is not None:
-            r_fonts = r_pr.rFonts
-
-            if language == "arabic":
-                font_name = (
-                    r_fonts.get(qn("w:cs"))
-                    or r_fonts.get(qn("w:eastAsia"))
-                    or r_fonts.get(qn("w:ascii"))
-                    or r_fonts.get(qn("w:hAnsi"))
-                )
-            else:
-                font_name = (
-                    r_fonts.get(qn("w:ascii"))
-                    or r_fonts.get(qn("w:hAnsi"))
-                )
-
-            if font_name:
-                return font_name
-
-        return run.font.name
-
+    connectors = set("-_/&.'’")
     results = []
 
-    for paragraph_index, paragraph in enumerate(
-        document.paragraphs, start=1
-    ):
+    for paragraph_index, paragraph in enumerate(document.paragraphs, start=1):
         paragraph_text = paragraph.text.strip()
-
         if not paragraph_text:
             continue
 
-        # الاحتفاظ بمعلومات الخط لكل حرف حتى لا تضيع
-        # الكلمات التي قُسمت إلى عدة أجزاء داخل Word.
         character_data = []
-
         for run in paragraph.runs:
             run_text = run.text
-
             if not run_text:
                 continue
 
@@ -420,45 +660,37 @@ def check_font_name(document, expected_font):
                     character_data.append({
                         "char": char,
                         "language": None,
-                        "font": None
+                        "font": None,
                     })
                     continue
 
-                actual_font = get_run_font_name(run, language)
-
+                actual_font = _get_effective_font_name(
+                    run, paragraph, document, language
+                )
                 character_data.append({
                     "char": char,
                     "language": language,
-                    "font": actual_font
+                    "font": actual_font,
                 })
 
-        # تقسيم النص إلى مجموعات متصلة لها اللغة والخط نفسيهما.
         groups = []
         current_group = None
 
         for item in character_data:
             language = item["language"]
             actual_font = item["font"]
-
+            ch = item["char"]
 
             if language is None or not actual_font:
-                if (
-                    current_group is not None
-                    and item["char"].isspace()
-                ):
-                    current_group["text"] += item["char"]
+                if current_group is not None and (ch.isspace() or ch in connectors):
+                    current_group["text"] += ch
                     continue
-
                 if current_group is not None:
                     groups.append(current_group)
                     current_group = None
-
                 continue
 
-            if (
-                target_language != "all"
-                and language != target_language
-            ):
+            if target_language != "all" and language != target_language:
                 if current_group is not None:
                     groups.append(current_group)
                     current_group = None
@@ -472,52 +704,69 @@ def check_font_name(document, expected_font):
 
             same_group = (
                 current_group is not None
-                and current_group["font"].casefold()
-                    == actual_font.casefold()
+                and current_group["font"].casefold() == actual_font.casefold()
                 and current_group["language"] == language
             )
 
             if same_group:
-                current_group["text"] += item["char"]
+                current_group["text"] += ch
             else:
                 if current_group is not None:
                     groups.append(current_group)
-
                 current_group = {
-                    "text": item["char"],
+                    "text": ch,
                     "font": actual_font,
-                    "language": language
+                    "language": language,
                 }
 
         if current_group is not None:
             groups.append(current_group)
 
-        # الاحتفاظ بالمجموعات التي تحتوي على أحرف فعلية فقط.
+        # دمج جميع العبارات المخالفة لنفس الخط داخل الفقرة في نتيجة واحدة
+        grouped_by_font = {}
         for group in groups:
-            offending_text = group["text"].strip()
-
+            offending_text = group["text"].strip(" \t\r\n-_/&.'’")
             if not offending_text:
                 continue
+
+            key = (group["font"].casefold(), group["language"])
+            if key not in grouped_by_font:
+                grouped_by_font[key] = {
+                    "font": group["font"],
+                    "language": group["language"],
+                    "parts": [],
+                }
+            if offending_text not in grouped_by_font[key]["parts"]:
+                grouped_by_font[key]["parts"].append(offending_text)
+
+        for entry in grouped_by_font.values():
+            parts = entry["parts"]
+            if len(parts) == 1:
+                text_label = f"النص «{parts[0]}»"
+                verb = "يستخدم"
+            else:
+                preview = "» و«".join(parts[:3])
+                extra = f" وغيرها ({len(parts)} مواضع)" if len(parts) > 3 else ""
+                text_label = f"النصوص «{preview}»{extra}"
+                verb = "تستخدم"
 
             results.append({
                 "check": "font_name",
                 "status": "warning",
                 "paragraph": paragraph_index,
-                "offendingText": offending_text,
-                "offendingParts": [offending_text],
+                "offendingText": "، ".join(parts),
+                "offendingParts": parts,
                 "paragraphText": paragraph_text,
                 "expected": expected_original,
-                "actual": group["font"],
-                "language": group["language"],
+                "actual": entry["font"],
+                "language": entry["language"],
                 "message": (
-                    f"النص «{offending_text}» في الفقرة "
-                    f"{paragraph_index} يستخدم خط {group['font']} "
-                    f"بدلًا من {expected_original}."
-                )
+                    f"{text_label} في الفقرة {paragraph_index} "
+                    f"{verb} خط {entry['font']} بدلًا من {expected_original}."
+                ),
             })
 
     return results
-
 
 def run_font_name_checks(document, active_rules):
     """تنفيذ فحوصات نوع الخط وفق المعايير المفعّلة."""
