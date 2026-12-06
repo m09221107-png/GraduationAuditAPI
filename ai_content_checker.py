@@ -124,7 +124,28 @@ def analyze_chunk(chunk, number, total):
 
     return result.get("response", "").strip()
 
+def _build_paged_text(paragraphs, paragraph_page_map=None):
+    """
+    بناء نص المستند مع إدراج علامات أرقام الصفحات (=== صفحة X ===)
+    بالاعتماد على خريطة الفقرات، مع الحفاظ على النص العربي السليم من Word.
+    """
+    lines = []
+    current_page = None
 
+    for idx, paragraph in enumerate(paragraphs, start=1):
+        clean = (paragraph or "").strip()
+        if not clean:
+            continue
+
+        if paragraph_page_map:
+            page = paragraph_page_map.get(idx)
+            if page is not None and page != current_page:
+                lines.append(f"\n=== صفحة {page} ===")
+                current_page = page
+
+        lines.append(clean)
+
+    return "\n".join(lines).strip()
 
 def _format_gemini_result(gemini_result):
     """تنسيق جميع نتائج Gemini سواء اكتمل التحليل أو اكتمل جزئياً."""
@@ -143,10 +164,10 @@ def _format_gemini_result(gemini_result):
                 lines = []
 
                 for label, key in fields:
-                    value = item.get(key) or ""
+                    value = item.get(key)
 
-                    if value:
-                        lines.append(f"{label}: {value}")
+                    if value is not None and str(value).strip():
+                        lines.append(f"{label}: {str(value).strip()}")
 
                 if lines:
                     analyses.append("- " + "\n".join(lines))
@@ -160,6 +181,7 @@ def _format_gemini_result(gemini_result):
         gemini_result.get("language_errors") or [],
         "لم تُكتشف أخطاء لغوية محتملة.",
         [
+            ("الصفحة", "page"),
             ("النص الأصلي", "original"),
             ("التصحيح المقترح", "correction"),
             ("السبب", "reason"),
@@ -172,6 +194,7 @@ def _format_gemini_result(gemini_result):
         gemini_result.get("punctuation_errors") or [],
         "لم تُسجل ملاحظات في هذا القسم.",
         [
+            ("الصفحة", "page"),
             ("النص الأصلي", "original"),
             ("التعديل المقترح", "correction"),
             ("السبب", "reason"),
@@ -184,6 +207,7 @@ def _format_gemini_result(gemini_result):
         gemini_result.get("terminology_notes") or [],
         "لم تُسجل ملاحظات على المصطلحات.",
         [
+            ("الصفحة", "page"),
             ("المصطلح الأصلي", "original"),
             ("الصيغة المقترحة", "correction"),
             ("التوضيح", "reason"),
@@ -196,6 +220,7 @@ def _format_gemini_result(gemini_result):
         gemini_result.get("style_suggestions") or [],
         "لا توجد اقتراحات إضافية لتحسين الصياغة.",
         [
+            ("الصفحة", "page"),
             ("الصياغة الأصلية", "original"),
             ("الصياغة المقترحة", "correction"),
             ("سبب الاقتراح", "reason"),
@@ -208,6 +233,7 @@ def _format_gemini_result(gemini_result):
         gemini_result.get("academic_notes") or [],
         "لم تُسجل ملاحظات أكاديمية.",
         [
+            ("الصفحة", "page"),
             ("العنوان", "title"),
             ("التوضيح", "description"),
             ("الاقتراح", "suggestion"),
@@ -277,12 +303,21 @@ def _analyze_with_ollama(text):
             else:
                 failed_chunks.append(number)
 
+        except urllib.error.URLError as error:
+            print(
+                f"تعذر الاتصال بخادم Ollama ({error.reason}). إيقاف المحاولات.",
+                flush=True
+            )
+            failed_chunks.extend(range(number, len(chunks) + 1))
+            break
+            
         except Exception as error:
             print(
                 f"تعذر تحليل الجزء {number} باستخدام Ollama: {error}",
                 flush=True
             )
-            failed_chunks.append(number)
+            failed_chunks.append(number)    
+            
 
     if not analyses:
         return (
@@ -304,33 +339,35 @@ def _analyze_with_ollama(text):
     return final_result
 
 
-def analyze_content(paragraphs):
+def analyze_content(paragraphs, paragraph_page_map=None):
     """تحليل المحتوى الأكاديمي لنص مستند Word باستخدام Gemini أولاً."""
 
-    text = "\n".join(
+    raw_text = "\n".join(
         paragraph.strip()
         for paragraph in paragraphs
         if paragraph and paragraph.strip()
     )
 
-    if not text:
+    if not raw_text:
         return "لم يتم العثور على نص قابل للتحليل."
 
-    if len(text) < MIN_TEXT_LENGTH:
+    if len(raw_text) < MIN_TEXT_LENGTH:
         return (
             "النص قصير جدًا لإجراء تحليل أكاديمي موثوق. "
             "يرجى توفير نص أطول لتحليل وضوح الأفكار وترابطها والتكرار."
         )
 
+    paged_text = _build_paged_text(paragraphs, paragraph_page_map)
+
     print("بدء تحليل المحتوى باستخدام Gemini...", flush=True)
     print(
         "عدد أحرف النص المرسل إلى Gemini:",
-        len(text),
+        len(paged_text),
         flush=True
     )
 
     try:
-        gemini_result = analyze_project(text)
+        gemini_result = analyze_project(paged_text)
 
         if not isinstance(gemini_result, dict):
             raise TypeError(
@@ -376,20 +413,22 @@ def analyze_content(paragraphs):
         )
 
     # الانتقال إلى Ollama فقط عند عدم وجود نتيجة كاملة أو جزئية من Gemini.
-    return _analyze_with_ollama(text)
+    return _analyze_with_ollama(raw_text)
 
 
-def analyze_components(paragraphs):
+def analyze_components(paragraphs, paragraph_page_map=None):
     """فحص مكونات مشروع التخرج بواسطة Gemini وفق دليل الكلية."""
 
-    project_text = "\n".join(
+    raw_text = "\n".join(
         paragraph.strip()
         for paragraph in paragraphs
         if paragraph and paragraph.strip()
     )
 
-    if not project_text:
+    if not raw_text:
         return None, "لا يوجد نص لفحص مكونات المشروع."
+
+    project_text = _build_paged_text(paragraphs, paragraph_page_map)
 
     print(
         "بدء فحص مكونات المشروع بواسطة Gemini...",
