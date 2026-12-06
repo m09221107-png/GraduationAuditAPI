@@ -1,8 +1,9 @@
+
 import json
 import urllib.request
 import urllib.error
 
-from gemini_checker import analyze_project, analyze_project_components
+from gemini_checker import analyze_project
 
 
 # إعدادات Ollama الاحتياطي
@@ -18,6 +19,7 @@ MIN_TEXT_LENGTH = 300
 
 def split_text(text):
     """تقسيم النص إلى أجزاء مع الحفاظ على حدود الفقرات قدر الإمكان."""
+
     paragraphs = [
         paragraph.strip()
         for paragraph in text.splitlines()
@@ -125,7 +127,6 @@ def analyze_chunk(chunk, number, total):
     return result.get("response", "").strip()
 
 
-
 def _format_gemini_result(gemini_result):
     """تنسيق جميع نتائج Gemini سواء اكتمل التحليل أو اكتمل جزئياً."""
 
@@ -142,16 +143,18 @@ def _format_gemini_result(gemini_result):
             if isinstance(item, dict):
                 lines = []
 
-                page_val = (
-                    item.get("page")
-                    or item.get("page_number")
-                    or item.get("pageNumber")
-                )
-                if page_val is not None and str(page_val).strip() != "":
-                    lines.append(f"الصفحة: {page_val}")
+                # لا نعرض أرقام الصفحات في التحليل الذكي.
 
                 for label, key in fields:
                     value = item.get(key) or ""
+
+                    # دعم أسماء بديلة لحقل السبب.
+                    if key == "reason" and not value:
+                        value = (
+                            item.get("explanation")
+                            or item.get("description")
+                            or ""
+                        )
 
                     if value:
                         lines.append(f"{label}: {value}")
@@ -310,16 +313,21 @@ def _analyze_with_ollama(text):
         )
 
     return final_result
+
+
 def _build_text_with_pages(paragraphs, paragraph_page_map=None):
     """دمج الفقرات غير الفارغة مع إرفاق رقم الصفحة عند توفره."""
+
     lines = []
 
     for index, paragraph in enumerate(paragraphs, start=1):
         cleaned = (paragraph or "").strip()
+
         if not cleaned:
             continue
 
         page_num = None
+
         if isinstance(paragraph_page_map, dict):
             page_num = (
                 paragraph_page_map.get(index)
@@ -332,6 +340,7 @@ def _build_text_with_pages(paragraphs, paragraph_page_map=None):
             lines.append(cleaned)
 
     return "\n".join(lines)
+
 
 def analyze_content(paragraphs, paragraph_page_map=None):
     """تحليل المحتوى الأكاديمي لنص مستند Word باستخدام Gemini أولاً."""
@@ -348,6 +357,7 @@ def analyze_content(paragraphs, paragraph_page_map=None):
         )
 
     print("بدء تحليل المحتوى باستخدام Gemini...", flush=True)
+
     print(
         "عدد أحرف النص المرسل إلى Gemini:",
         len(text),
@@ -402,60 +412,3 @@ def analyze_content(paragraphs, paragraph_page_map=None):
 
     # الانتقال إلى Ollama فقط عند عدم وجود نتيجة كاملة أو جزئية من Gemini.
     return _analyze_with_ollama(text)
-
-
-def analyze_components(paragraphs, paragraph_page_map=None):
-    """فحص مكونات مشروع التخرج بواسطة Gemini وفق دليل الكلية."""
-
-    project_text = _build_text_with_pages(paragraphs, paragraph_page_map)
-
-    if not project_text:
-        return None, "لا يوجد نص لفحص مكونات المشروع."
-
-    print(
-        "بدء فحص مكونات المشروع بواسطة Gemini...",
-        flush=True
-    )
-
-    print(
-        "عدد أحرف النص المرسل لفحص المكونات:",
-        len(project_text),
-        flush=True
-    )
-
-    try:
-        components_result = analyze_project_components(project_text)
-
-        if not isinstance(components_result, dict):
-            return None, "أعاد Gemini نتيجة غير صالحة لفحص مكونات المشروع."
-
-        if not components_result.get("success"):
-            error_message = components_result.get(
-                "message",
-                "تعذر إكمال فحص مكونات المشروع."
-            )
-
-            print(
-                f"تعذر فحص مكونات المشروع: {error_message}",
-                flush=True
-            )
-
-            return components_result, error_message
-
-        print(
-            "اكتمل فحص مكونات المشروع بواسطة Gemini بنجاح.",
-            flush=True
-        )
-
-        return components_result, None
-
-    except Exception as error:
-        error_message = str(error)
-
-        print(
-            f"حدث خطأ أثناء فحص مكونات المشروع: "
-            f"{type(error).__name__}: {error}",
-            flush=True
-        )
-
-        return None, error_message
