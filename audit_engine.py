@@ -863,7 +863,11 @@ def run_page_margin_checks(document, rules):
                         + "؛ ".join(differences)
                     ),
                     "severity": rule.get("severity", "error"),
-                    "paragraph": start_paragraph
+                    "paragraph": (
+                        start_paragraph +1
+                        if start_paragraph is not None
+                        else None
+                    )    
                 })
 
     return results
@@ -1110,7 +1114,7 @@ def run_font_color_checks(document, rules):
                 "ruleName": rule.get("name", "لون الخط"),
                 "message": message,
                 "severity": rule.get("severity", "error"),
-                "paragraph": paragraph_index,
+                "paragraph": paragraph_index + 1,
                 "paragraphText": paragraph_text
             })
 
