@@ -849,11 +849,14 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
         if isinstance(p_num, int) and paragraph_page_map:
 
-            # بعض الفحوصات تبدأ من 0 وأخرى من 1.
-            page_num = (
-                paragraph_page_map.get(p_num)
-                or paragraph_page_map.get(p_num + 1)
-            )
+            # الهوامش تستخدم فهرسة تبدأ من صفر.
+            # بقية المعايير تستخدم ترقيمًا يبدأ من 1.
+            if item.get("check") == "margins":
+                paragraph_number = p_num + 1
+            else:
+                paragraph_number = p_num
+
+            page_num = paragraph_page_map.get(paragraph_number)
 
             if page_num is not None:
                 item["page"] = page_num
