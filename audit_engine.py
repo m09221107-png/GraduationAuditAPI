@@ -185,29 +185,47 @@ def check_font_name(document, expected_font):
     else:
         target_language = "all"
 
+    
     def get_run_font_name(run, language):
         r_pr = run._element.rPr
+
+        font_names = []
 
         if r_pr is not None and r_pr.rFonts is not None:
             r_fonts = r_pr.rFonts
 
             if language == "arabic":
-                font_name = (
-                    r_fonts.get(qn("w:cs"))
-                    or r_fonts.get(qn("w:eastAsia"))
-                    or r_fonts.get(qn("w:ascii"))
-                    or r_fonts.get(qn("w:hAnsi"))
-                )
+                font_names = [
+                    r_fonts.get(qn("w:cs")),
+                    r_fonts.get(qn("w:eastAsia")),
+                    r_fonts.get(qn("w:ascii")),
+                    r_fonts.get(qn("w:hAnsi"))
+                ]
             else:
-                font_name = (
-                    r_fonts.get(qn("w:ascii"))
-                    or r_fonts.get(qn("w:hAnsi"))
-                )
+                font_names = [
+                    r_fonts.get(qn("w:ascii")),
+                    r_fonts.get(qn("w:hAnsi"))
+                ]
 
-            if font_name:
+        # إزالة القيم الفارغة
+        font_names = [
+            name.strip()
+            for name in font_names
+            if name and name.strip()
+        ]
+
+        # البحث عن أي قيمة صريحة تختلف عن الخط المطلوب
+        for font_name in font_names:
+            if font_name.casefold() != expected_normalized:
                 return font_name
 
+        # إذا لم نجد اختلافًا، نستخدم أول قيمة متاحة
+        if font_names:
+            return font_names[0]
+
+        # الرجوع إلى خاصية الخط في python-docx
         return run.font.name
+
 
     results = []
 
