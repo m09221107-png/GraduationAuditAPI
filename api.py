@@ -1,4 +1,4 @@
-"""خدمة التدقيق المحلية للموقع الثابت - دون Flask."""
+
 import os
 import json
 import tempfile
