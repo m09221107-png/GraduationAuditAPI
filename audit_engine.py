@@ -290,6 +290,38 @@ def check_font_size(document, expected_size):
     return results
 
 
+def run_font_size_checks(document, active_rules):
+    """تنفيذ فحوصات حجم الخط وفق المعايير المفعّلة."""
+    results = []
+
+    for rule in active_rules:
+        if rule.get("checkType") != "font_size":
+            continue
+
+        expected_value = rule.get("expectedValue")
+
+        if expected_value is None or str(expected_value).strip() == "":
+            results.append({
+                "check": "font_size",
+                "status": "error",
+                "ruleName": rule.get("name", "حجم الخط"),
+                "ruleId": rule.get("ruleId"),
+                "message": "لم يُحدد حجم الخط المطلوب في معيار التدقيق."
+            })
+            continue
+
+        rule_results = check_font_size(document, expected_value)
+
+        for result in rule_results:
+            result["ruleName"] = rule.get("name", "حجم الخط")
+            result["ruleId"] = rule.get("ruleId")
+            result["category"] = rule.get("category")
+            result["sourcePage"] = rule.get("sourcePage")
+            result["severity"] = rule.get("severity", "warning")
+            results.append(result)
+
+    return results
+
 
 def check_font_name(document, expected_font):
     """فحص نوع الخط مع تجميع أجزاء الكلمات المتصلة داخل الفقرة."""
