@@ -1,131 +1,5 @@
 from docx import Document
 from docx.oxml.ns import qn
-import os
-import re
-import shutil
-import subprocess
-import tempfile
-import unicodedata
-from pathlib import Path
-import fitz  # PyMuPDF
-
-
-_ARABIC_DIGITS_MAP = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789",
-)
-_DIACRITICS_AND_BIDI_RE = re.compile(
-    r"[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"
-)
-
-
-def _normalize_page_match_text(text: str) -> str:
-    if not text:
-        return ""
-    text = unicodedata.normalize("NFKC", text)
-    text = text.translate(_ARABIC_DIGITS_MAP)
-    text = _DIACRITICS_AND_BIDI_RE.sub("", text)
-    text = re.sub(r"[أإآٱ]", "ا", text)
-    text = text.replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي")
-    return re.sub(r"[^\w\u0600-\u06FF]+", "", text.lower())
-
-
-def extract_pdf_layout(document, docx_path: str) -> dict:
-    """تحويل المستند إلى PDF مؤقت وإرجاع عدد الصفحات وخريطة ربط الفقرات بالصفحات."""
-    soffice_cmd = (
-        shutil.which("soffice")
-        or shutil.which("libreoffice")
-        or r"C:\Program Files\LibreOffice\program\soffice.exe"
-    )
-    if not soffice_cmd or (not os.path.exists(soffice_cmd) and shutil.which(soffice_cmd) is None):
-        raise RuntimeError("برنامج LibreOffice غير مثبت أو غير مضاف إلى PATH.")
-
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        subprocess.run(
-            [
-                soffice_cmd,
-                "--headless",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                tmp_dir,
-                docx_path,
-            ],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=120,
-        )
-
-        pdf_path = os.path.join(tmp_dir, Path(docx_path).stem + ".pdf")
-        if not os.path.exists(pdf_path):
-            raise RuntimeError("فشل إنشاء ملف PDF من مستند Word.")
-
-        pdf_doc = fitz.open(pdf_path)
-        total_pages = len(pdf_doc)
-        pages_data = []
-        normalized_pages = []
-
-        for idx in range(total_pages):
-            page_text = (pdf_doc[idx].get_text("text") or "").strip()
-            pages_data.append({
-                "page": idx + 1,
-                "text": page_text,
-            })
-            normalized_pages.append(_normalize_page_match_text(page_text))
-
-        pdf_doc.close()
-
-    paragraph_page_map = {}
-    current_page = 1
-
-    for p_idx, paragraph in enumerate(document.paragraphs, start=1):
-        norm_p = _normalize_page_match_text(paragraph.text)
-        if not norm_p:
-            paragraph_page_map[p_idx] = current_page
-            continue
-
-        probe = norm_p[:32]
-        found_page = None
-
-        for page_num in range(current_page, total_pages + 1):
-            page_compact = normalized_pages[page_num - 1]
-            if probe in page_compact or probe[::-1] in page_compact:
-                found_page = page_num
-                break
-
-        if found_page is None and current_page > 1:
-            for page_num in range(1, current_page):
-                page_compact = normalized_pages[page_num - 1]
-                if probe in page_compact or probe[::-1] in page_compact:
-                    found_page = page_num
-                    break
-
-        if found_page is not None:
-            current_page = found_page
-
-        paragraph_page_map[p_idx] = current_page
-
-    return {
-        "total_pages": total_pages,
-        "paragraph_page_map": paragraph_page_map,
-        "pages_data": pages_data,
-    }
-
-
-def attach_page_numbers(results: list, paragraph_page_map: dict) -> list:
-    """إرفاق رقم الصفحة (page) بكل نتيجة تدقيق."""
-    if not paragraph_page_map:
-        return results
-
-    for item in results:
-        p_num = item.get("paragraph")
-        if p_num is not None and p_num in paragraph_page_map:
-            item["page"] = paragraph_page_map[p_num]
-        else:
-            item.setdefault("page", None)
-
-    return results
 
 
 def load_docx(file_stream):
@@ -167,10 +41,8 @@ def get_active_rules(db, document_type):
     return active_rules
 
 
-
-
 def check_font_size(document, expected_size):
-    """فحص حجم النص الأساسي مع تحديد النص الذي يحمل الحجم المخالف."""
+    """فحص حجم النص الأساسي مع استثناء عناوين الفصول."""
     results = []
 
     try:
@@ -195,11 +67,6 @@ def check_font_size(document, expected_size):
         "الفصل الخامس",
     )
 
-    normalized_titles = tuple(
-        title.replace(" ", "").replace("ـ", "")
-        for title in chapter_titles
-    )
-
     for paragraph_index, paragraph in enumerate(
         document.paragraphs, start=1
     ):
@@ -208,10 +75,16 @@ def check_font_size(document, expected_size):
         if not paragraph_text:
             continue
 
+        # توحيد المسافات قبل مقارنة عناوين الفصول.
         normalized_text = (
             paragraph_text.replace(" ", "")
             .replace("ـ", "")
             .replace("\u00a0", "")
+        )
+
+        normalized_titles = tuple(
+            title.replace(" ", "").replace("ـ", "")
+            for title in chapter_titles
         )
 
         if any(
@@ -220,70 +93,28 @@ def check_font_size(document, expected_size):
         ):
             continue
 
-        incorrect_groups = []
-        current_group = None
+        incorrect_sizes = set()
 
         for run in paragraph.runs:
-            run_text = run.text
-
-            if not run_text or not run_text.strip():
-                if current_group is not None:
-                    incorrect_groups.append(current_group)
-                    current_group = None
-                continue
-
-            if run.font.size is None:
-                if current_group is not None:
-                    incorrect_groups.append(current_group)
-                    current_group = None
+            if not run.text.strip() or run.font.size is None:
                 continue
 
             actual_size = run.font.size.pt
 
-            if abs(actual_size - expected_size) <= 0.01:
-                if current_group is not None:
-                    incorrect_groups.append(current_group)
-                    current_group = None
-                continue
+            if abs(actual_size - expected_size) > 0.01:
+                incorrect_sizes.add(actual_size)
 
-            if (
-                current_group is not None
-                and abs(current_group["actual"] - actual_size) <= 0.01
-            ):
-                current_group["text"] += run_text
-            else:
-                if current_group is not None:
-                    incorrect_groups.append(current_group)
-
-                current_group = {
-                    "text": run_text,
-                    "actual": actual_size
-                }
-
-        if current_group is not None:
-            incorrect_groups.append(current_group)
-
-        for group in incorrect_groups:
-            offending_text = group["text"]
-
-            if not offending_text.strip():
-                continue
-
-            actual_size = group["actual"]
-
+        for actual_size in sorted(incorrect_sizes):
             results.append({
                 "check": "font_size",
                 "status": "warning",
                 "paragraph": paragraph_index,
-                "offendingText": offending_text,
-                "offendingParts": [offending_text],
                 "paragraphText": paragraph_text,
                 "expected": expected_size,
                 "actual": actual_size,
                 "message": (
-                    f"حجم الخط في النص «{offending_text.strip()}» "
-                    f"في الفقرة {paragraph_index} هو "
-                    f"{actual_size} بدلًا من {expected_size}."
+                    f"حجم الخط في الفقرة {paragraph_index} "
+                    f"هو {actual_size} بدلًا من {expected_size}."
                 )
             })
 
@@ -306,7 +137,7 @@ def run_font_size_checks(document, active_rules):
                 "status": "error",
                 "ruleName": rule.get("name", "حجم الخط"),
                 "ruleId": rule.get("ruleId"),
-                "message": "لم يُحدد حجم الخط المطلوب في معيار التدقيق."
+                "message": "لم تُحدد القيمة المطلوبة لحجم الخط."
             })
             continue
 
@@ -321,6 +152,7 @@ def run_font_size_checks(document, active_rules):
             results.append(result)
 
     return results
+
 
 
 def check_font_name(document, expected_font):
@@ -905,11 +737,7 @@ def run_page_margin_checks(document, rules):
                         + "؛ ".join(differences)
                     ),
                     "severity": rule.get("severity", "error"),
-                    "paragraph": (
-                        start_paragraph +1
-                        if start_paragraph is not None
-                        else None
-                    )    
+                    "paragraph": start_paragraph
                 })
 
     return results
@@ -995,7 +823,7 @@ def run_paper_size_checks(document, rules):
 
 
 def run_font_color_checks(document, rules):
-    """فحص لون النص مع تحديد الأجزاء التي تحمل ألوانًا مخالفة."""
+    """فحص لون النص: قبول الأسود ودرجاته الداكنة، ورفض الألوان الأخرى."""
 
     from docx.oxml.ns import qn
 
@@ -1072,6 +900,7 @@ def run_font_color_checks(document, rules):
             green = int(color[2:4], 16)
             blue = int(color[4:6], 16)
 
+            # قبول الدرجات الداكنة المحايدة القريبة من الأسود.
             return (
                 max(red, green, blue) <= 85
                 and max(red, green, blue) - min(red, green, blue) <= 12
@@ -1096,33 +925,22 @@ def run_font_color_checks(document, rules):
 
         rule_id = rule.get("ruleId") or rule.get("id")
 
-        for paragraph_index, paragraph in enumerate(
-            document.paragraphs, start=1
-        ):
+        for paragraph_index, paragraph in enumerate(document.paragraphs):
 
             paragraph_text = paragraph.text.strip()
 
             if not paragraph_text:
                 continue
 
-            incorrect_groups = []
-            current_group = None
+            wrong_colors = set()
             unknown_color = False
 
             for run in paragraph.runs:
 
-                run_text = run.text
-
-                if not run_text or not run_text.strip():
-                    if current_group is not None:
-                        incorrect_groups.append(current_group)
-                        current_group = None
+                if not run.text.strip():
                     continue
 
                 if is_hyperlink(run):
-                    if current_group is not None:
-                        incorrect_groups.append(current_group)
-                        current_group = None
                     continue
 
                 actual_color = get_run_color(run)
@@ -1130,77 +948,45 @@ def run_font_color_checks(document, rules):
                 if actual_color is None:
                     unknown_color = True
 
-                    if current_group is not None:
-                        incorrect_groups.append(current_group)
-                        current_group = None
+                elif not is_black_shade(actual_color):
+                    wrong_colors.add(actual_color)
 
-                    continue
+            if not wrong_colors and not unknown_color:
+                continue
 
-                if is_black_shade(actual_color):
-                    if current_group is not None:
-                        incorrect_groups.append(current_group)
-                        current_group = None
-                    continue
+            if wrong_colors:
 
-                if (
-                    current_group is not None
-                    and current_group["color"] == actual_color
-                ):
-                    current_group["text"] += run_text
+                colors_text = "، ".join(
+                    f"#{color}"
+                    for color in sorted(wrong_colors)
+                )
 
-                else:
-                    if current_group is not None:
-                        incorrect_groups.append(current_group)
+                message = (
+                    f"لون النص في الفقرة {paragraph_index + 1} "
+                    f"هو {colors_text}، والمطلوب الأسود أو إحدى درجاته."
+                )
 
-                    current_group = {
-                        "text": run_text,
-                        "color": actual_color
-                    }
+                status = "warning"
 
-            if current_group is not None:
-                incorrect_groups.append(current_group)
+            else:
 
-            for group in incorrect_groups:
+                message = (
+                    f"تعذر تحديد لون النص في الفقرة "
+                    f"{paragraph_index + 1} بدقة."
+                )
 
-                offending_text = group["text"]
+                status = "error"
 
-                if not offending_text.strip():
-                    continue
-
-                actual_color = group["color"]
-
-                results.append({
-                    "ruleId": rule_id,
-                    "check": "font_color",
-                    "status": "warning",
-                    "ruleName": rule.get("name", "لون الخط"),
-                    "message": (
-                        f"لون النص في الفقرة {paragraph_index} "
-                        f"«{offending_text.strip()}» هو "
-                        f"#{actual_color}، والمطلوب الأسود أو إحدى درجاته."
-                    ),
-                    "severity": rule.get("severity", "error"),
-                    "paragraph": paragraph_index,
-                    "offendingText": offending_text,
-                    "offendingParts": [offending_text],
-                    "paragraphText": paragraph_text,
-                    "actual": actual_color
-                })
-
-            if unknown_color and not incorrect_groups:
-                results.append({
-                    "ruleId": rule_id,
-                    "check": "font_color",
-                    "status": "error",
-                    "ruleName": rule.get("name", "لون الخط"),
-                    "message": (
-                        f"تعذر تحديد لون النص في الفقرة "
-                        f"{paragraph_index} بدقة."
-                    ),
-                    "severity": rule.get("severity", "error"),
-                    "paragraph": paragraph_index,
-                    "paragraphText": paragraph_text
-                })
+            results.append({
+                "ruleId": rule_id,
+                "check": "font_color",
+                "status": status,
+                "ruleName": rule.get("name", "لون الخط"),
+                "message": message,
+                "severity": rule.get("severity", "error"),
+                "paragraph": paragraph_index,
+                "paragraphText": paragraph_text
+            })
 
     return results
 
