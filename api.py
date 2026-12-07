@@ -793,7 +793,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     total_pages = None
     paragraph_page_map = {}
 
-        try:
+    try:
         page_numbers_0based, total_pages = get_pdf_page_data(
             file_path,
             paragraph_texts
