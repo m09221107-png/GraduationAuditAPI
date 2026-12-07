@@ -219,7 +219,7 @@ def check_font_size(document, expected_size):
         ):
             continue
 
-                incorrect_groups = []
+        incorrect_groups = []
         current_group = None
 
         for run in paragraph.runs:
