@@ -899,10 +899,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     content_analysis_error = None
 
     try:
-        content_analysis = analyze_content(
-            paragraph_texts,
-            paragraph_page_map
-        )
+        content_analysis = analyze_content(paragraph_texts)
 
     except Exception as exc:
         content_analysis_error = str(exc)
