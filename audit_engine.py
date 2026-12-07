@@ -168,6 +168,7 @@ def get_active_rules(db, document_type):
 
 
 
+
 def check_font_size(document, expected_size):
     """فحص حجم النص الأساسي مع تحديد النص الذي يحمل الحجم المخالف."""
     results = []
@@ -194,6 +195,11 @@ def check_font_size(document, expected_size):
         "الفصل الخامس",
     )
 
+    normalized_titles = tuple(
+        title.replace(" ", "").replace("ـ", "")
+        for title in chapter_titles
+    )
+
     for paragraph_index, paragraph in enumerate(
         document.paragraphs, start=1
     ):
@@ -206,11 +212,6 @@ def check_font_size(document, expected_size):
             paragraph_text.replace(" ", "")
             .replace("ـ", "")
             .replace("\u00a0", "")
-        )
-
-        normalized_titles = tuple(
-            title.replace(" ", "").replace("ـ", "")
-            for title in chapter_titles
         )
 
         if any(
