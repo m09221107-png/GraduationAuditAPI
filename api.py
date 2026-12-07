@@ -793,20 +793,16 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     total_pages = None
     paragraph_page_map = {}
 
-    try:
+        try:
         page_numbers_0based, total_pages = get_pdf_page_data(
             file_path,
             paragraph_texts
         )
 
-        current_page = 1
-
-        for idx in range(len(paragraph_texts)):
-            if idx in page_numbers_0based:
-                current_page = page_numbers_0based[idx]
-
-            # المفاتيح تبدأ من 1 لتتوافق مع فقرات التدقيق والتحليل.
-            paragraph_page_map[idx + 1] = current_page
+        # تحويل مفاتيح الفقرات إلى ترقيم يبدأ من 1.
+        # نضيف فقط الفقرات التي تم تحديد صفحاتها فعليًا.
+        for idx, page_num in page_numbers_0based.items():
+            paragraph_page_map[idx + 1] = page_num
 
     except Exception as exc:
         print(
@@ -847,13 +843,8 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     for item in results:
         p_num = item.get("paragraph")
 
-        if isinstance(p_num, int) and paragraph_page_map:
-
-            # بعض الفحوصات تبدأ من 0 وأخرى من 1.
-            page_num = (
-                paragraph_page_map.get(p_num)
-                or paragraph_page_map.get(p_num + 1)
-            )
+        if isinstance(p_num, int):
+            page_num = paragraph_page_map.get(p_num)
 
             if page_num is not None:
                 item["page"] = page_num
