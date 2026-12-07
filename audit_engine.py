@@ -1,3 +1,4 @@
+
 from docx import Document
 from docx.oxml.ns import qn
 
@@ -34,7 +35,6 @@ def get_active_rules(db, document_type):
         if rule.get("documentType") != document_type:
             continue
 
-        # الاحتفاظ بمعرّف المعيار لاستخدامه في التقرير.
         rule["ruleId"] = rule.get("ruleId") or doc.id
         active_rules.append(rule)
 
@@ -42,7 +42,7 @@ def get_active_rules(db, document_type):
 
 
 def check_font_size(document, expected_size):
-    """فحص حجم النص الأساسي مع استثناء عناوين الفصول."""
+    """فحص حجم الخط مع تحديد النصوص التي تستخدم حجمًا مخالفًا."""
     results = []
 
     try:
@@ -67,6 +67,11 @@ def check_font_size(document, expected_size):
         "الفصل الخامس",
     )
 
+    normalized_titles = tuple(
+        title.replace(" ", "").replace("ـ", "")
+        for title in chapter_titles
+    )
+
     for paragraph_index, paragraph in enumerate(
         document.paragraphs, start=1
     ):
@@ -75,16 +80,10 @@ def check_font_size(document, expected_size):
         if not paragraph_text:
             continue
 
-        # توحيد المسافات قبل مقارنة عناوين الفصول.
         normalized_text = (
             paragraph_text.replace(" ", "")
             .replace("ـ", "")
             .replace("\u00a0", "")
-        )
-
-        normalized_titles = tuple(
-            title.replace(" ", "").replace("ـ", "")
-            for title in chapter_titles
         )
 
         if any(
@@ -93,23 +92,35 @@ def check_font_size(document, expected_size):
         ):
             continue
 
-        incorrect_sizes = set()
+        # تجميع النصوص التي تستخدم حجم الخط المخالف نفسه.
+        incorrect_sizes = {}
 
         for run in paragraph.runs:
-            if not run.text.strip() or run.font.size is None:
+            run_text = run.text
+
+            if not run_text.strip() or run.font.size is None:
                 continue
 
             actual_size = run.font.size.pt
 
             if abs(actual_size - expected_size) > 0.01:
-                incorrect_sizes.add(actual_size)
+                if actual_size not in incorrect_sizes:
+                    incorrect_sizes[actual_size] = []
 
-        for actual_size in sorted(incorrect_sizes):
+                incorrect_sizes[actual_size].append(run_text)
+
+        for actual_size, offending_parts in sorted(
+            incorrect_sizes.items()
+        ):
+            offending_text = "".join(offending_parts).strip()
+
             results.append({
                 "check": "font_size",
                 "status": "warning",
                 "paragraph": paragraph_index,
                 "paragraphText": paragraph_text,
+                "offendingText": offending_text,
+                "offendingParts": offending_parts,
                 "expected": expected_size,
                 "actual": actual_size,
                 "message": (
@@ -154,11 +165,8 @@ def run_font_size_checks(document, active_rules):
     return results
 
 
-
 def check_font_name(document, expected_font):
     """فحص نوع الخط مع تجميع أجزاء الكلمات المتصلة داخل الفقرة."""
-
-    import re
 
     if not isinstance(expected_font, str) or not expected_font.strip():
         return [{
@@ -211,8 +219,6 @@ def check_font_name(document, expected_font):
         if not paragraph_text:
             continue
 
-        # الاحتفاظ بمعلومات الخط لكل حرف حتى لا تضيع
-        # الكلمات التي قُسمت إلى عدة أجزاء داخل Word.
         character_data = []
 
         for run in paragraph.runs:
@@ -245,14 +251,12 @@ def check_font_name(document, expected_font):
                     "font": actual_font
                 })
 
-        # تقسيم النص إلى مجموعات متصلة لها اللغة والخط نفسيهما.
         groups = []
         current_group = None
 
         for item in character_data:
             language = item["language"]
             actual_font = item["font"]
-
 
             if language is None or not actual_font:
                 if (
@@ -305,7 +309,6 @@ def check_font_name(document, expected_font):
         if current_group is not None:
             groups.append(current_group)
 
-        # الاحتفاظ بالمجموعات التي تحتوي على أحرف فعلية فقط.
         for group in groups:
             offending_text = group["text"].strip()
 
@@ -365,7 +368,6 @@ def run_font_name_checks(document, active_rules):
     return results
 
 
-
 def _get_spacing_from_ppr(ppr):
     """قراءة إعداد التباعد من خصائص الفقرة أو النمط."""
     if ppr is None:
@@ -389,30 +391,25 @@ def _get_spacing_from_ppr(ppr):
     line_rule = spacing.get(qn("w:lineRule"), "auto")
 
     if line_rule == "auto":
-        # في Word، قيمة 240 تعني تباعدًا مفردًا.
         return {
             "kind": "multiple",
             "value": line_value / 240
         }
 
-    # exact و atLeast تُخزّنان عادة بوحدة twips.
     return {
         "kind": "points" if line_rule == "exact" else "at_least",
         "value": line_value / 20
     }
 
 
-
 def _get_paragraph_spacing(paragraph, document):
     """قراءة التباعد المباشر ثم البحث في الأنماط الموروثة."""
-    # الأولوية لإعداد الفقرة نفسها.
     direct_ppr = paragraph._p.pPr
     spacing = _get_spacing_from_ppr(direct_ppr)
 
     if spacing is not None:
         return spacing
 
-    # البحث في نمط الفقرة والنمط الأساسي الذي يرث منه.
     style = paragraph.style
     visited_styles = set()
 
@@ -432,7 +429,6 @@ def _get_paragraph_spacing(paragraph, document):
 
         style = style.base_style
 
-    # البحث في الإعداد الافتراضي للفقرات داخل المستند.
     styles_element = document.styles.element
     doc_defaults = styles_element.find(qn("w:docDefaults"))
 
@@ -445,8 +441,6 @@ def _get_paragraph_spacing(paragraph, document):
         if spacing is not None:
             return spacing
 
-    # عند عدم وجود إعداد صريح أو موروث، نستخدم القيمة الافتراضية
-    # الشائعة في Word: تباعد مفرد.
     return {
         "kind": "multiple",
         "value": 1.0
@@ -454,7 +448,7 @@ def _get_paragraph_spacing(paragraph, document):
 
 
 def check_line_spacing(document, expected_spacing):
-    """فحص تباعد الأسطر باستخدام القيمة التي يحددها المسؤول."""
+    """فحص تباعد الأسطر وتحديد الفقرة المتأثرة."""
     results = []
 
     try:
@@ -485,15 +479,11 @@ def check_line_spacing(document, expected_spacing):
         actual_value = spacing["value"]
         spacing_kind = spacing["kind"]
 
-        # تتم مقارنة التباعد المتعدد بالقيمة التي أدخلها المسؤول.
         if spacing_kind == "multiple":
             is_match = abs(actual_value - expected_spacing) <= 0.01
             actual_display = actual_value
             expected_display = expected_spacing
-
         else:
-            # التباعد الثابت بالنقاط أو الحد الأدنى بالنقاط
-            # ليس هو نفسه قيمة التباعد المتعدد مثل 1.5.
             is_match = False
             actual_display = (
                 f"{actual_value:g} نقطة "
@@ -507,6 +497,12 @@ def check_line_spacing(document, expected_spacing):
                 "status": "warning",
                 "paragraph": paragraph_index,
                 "paragraphText": paragraph_text,
+
+                # التباعد خاص بالفقرة كلها، لذلك النص المتأثر
+                # هو الفقرة كاملة وليس كلمة منفردة.
+                "offendingText": paragraph_text,
+                "offendingParts": [paragraph_text],
+
                 "expected": expected_display,
                 "actual": actual_display,
                 "message": (
@@ -550,7 +546,7 @@ def run_line_spacing_checks(document, active_rules):
             results.append(result)
 
     return results
-    
+
 
 def _get_margin_cm(section, side):
     """قراءة هامش الصفحة بالسنتيمتر مع دعم القيم العشرية."""
@@ -569,6 +565,7 @@ def _get_margin_cm(section, side):
     except (TypeError, ValueError):
         return None
 
+
 def run_page_margin_checks(document, rules):
     """فحص هوامش صفحات مستند Word وفق القواعد النشطة."""
 
@@ -577,7 +574,6 @@ def run_page_margin_checks(document, rules):
 
     results = []
 
-    # قراءة الهامش مباشرة من XML لدعم القيم العشرية.
     def get_margin_cm(section, side):
         pg_mar = section._sectPr.pgMar
 
@@ -602,7 +598,6 @@ def run_page_margin_checks(document, rules):
     if not margin_rules:
         return results
 
-    # تحديد أول فقرة في كل قسم اعتمادًا على فواصل الأقسام في Word.
     section_start_paragraphs = [0]
     paragraph_index = 0
 
@@ -808,7 +803,7 @@ def run_paper_size_checks(document, rules):
                     "message": (
                         f"القسم {section_number}: "
                         f"حجم الورق الحالي "
-                        f"{actual_width:.2f} × " 
+                        f"{actual_width:.2f} × "
                         f"{actual_height:.2f} سم، "
                         "والمطلوب A4 "
                         "(21.00 × 29.70 سم)."
@@ -820,10 +815,8 @@ def run_paper_size_checks(document, rules):
     return results
 
 
-
-
 def run_font_color_checks(document, rules):
-    """فحص لون النص: قبول الأسود ودرجاته الداكنة، ورفض الألوان الأخرى."""
+    """فحص لون النص مع تحديد النصوص التي تستخدم ألوانًا مخالفة."""
 
     from docx.oxml.ns import qn
 
@@ -900,7 +893,6 @@ def run_font_color_checks(document, rules):
             green = int(color[2:4], 16)
             blue = int(color[4:6], 16)
 
-            # قبول الدرجات الداكنة المحايدة القريبة من الأسود.
             return (
                 max(red, green, blue) <= 85
                 and max(red, green, blue) - min(red, green, blue) <= 12
@@ -925,19 +917,24 @@ def run_font_color_checks(document, rules):
 
         rule_id = rule.get("ruleId") or rule.get("id")
 
-        for paragraph_index, paragraph in enumerate(document.paragraphs):
-
+        for paragraph_index, paragraph in enumerate(
+            document.paragraphs, start=1
+        ):
             paragraph_text = paragraph.text.strip()
 
             if not paragraph_text:
                 continue
 
-            wrong_colors = set()
-            unknown_color = False
+            # تجميع النصوص حسب اللون المخالف.
+            wrong_colors = {}
+
+            unknown_color_parts = []
 
             for run in paragraph.runs:
 
-                if not run.text.strip():
+                run_text = run.text
+
+                if not run_text.strip():
                     continue
 
                 if is_hyperlink(run):
@@ -946,47 +943,65 @@ def run_font_color_checks(document, rules):
                 actual_color = get_run_color(run)
 
                 if actual_color is None:
-                    unknown_color = True
+                    unknown_color_parts.append(run_text)
 
                 elif not is_black_shade(actual_color):
-                    wrong_colors.add(actual_color)
+                    if actual_color not in wrong_colors:
+                        wrong_colors[actual_color] = []
 
-            if not wrong_colors and not unknown_color:
-                continue
+                    wrong_colors[actual_color].append(run_text)
 
-            if wrong_colors:
+            # إنشاء ملاحظة مستقلة لكل لون مخالف.
+            for actual_color, offending_parts in wrong_colors.items():
 
-                colors_text = "، ".join(
-                    f"#{color}"
-                    for color in sorted(wrong_colors)
-                )
+                offending_text = "".join(offending_parts).strip()
 
-                message = (
-                    f"لون النص في الفقرة {paragraph_index + 1} "
-                    f"هو {colors_text}، والمطلوب الأسود أو إحدى درجاته."
-                )
+                if not offending_text:
+                    continue
 
-                status = "warning"
+                results.append({
+                    "ruleId": rule_id,
+                    "check": "font_color",
+                    "status": "warning",
+                    "ruleName": rule.get("name", "لون الخط"),
+                    "message": (
+                        f"لون النص في الفقرة {paragraph_index} "
+                        f"هو #{actual_color}، والمطلوب الأسود "
+                        "أو إحدى درجاته."
+                    ),
+                    "severity": rule.get("severity", "error"),
+                    "paragraph": paragraph_index,
+                    "paragraphText": paragraph_text,
+                    "offendingText": offending_text,
+                    "offendingParts": offending_parts,
+                    "expected": "الأسود أو إحدى درجاته",
+                    "actual": f"#{actual_color}"
+                })
 
-            else:
+            # الاحتفاظ بحالة تعذر تحديد اللون دون اختلاق لون.
+            if unknown_color_parts:
 
-                message = (
-                    f"تعذر تحديد لون النص في الفقرة "
-                    f"{paragraph_index + 1} بدقة."
-                )
+                offending_text = "".join(
+                    unknown_color_parts
+                ).strip()
 
-                status = "error"
-
-            results.append({
-                "ruleId": rule_id,
-                "check": "font_color",
-                "status": status,
-                "ruleName": rule.get("name", "لون الخط"),
-                "message": message,
-                "severity": rule.get("severity", "error"),
-                "paragraph": paragraph_index,
-                "paragraphText": paragraph_text
-            })
+                results.append({
+                    "ruleId": rule_id,
+                    "check": "font_color",
+                    "status": "error",
+                    "ruleName": rule.get("name", "لون الخط"),
+                    "message": (
+                        f"تعذر تحديد لون بعض النصوص في الفقرة "
+                        f"{paragraph_index} بدقة."
+                    ),
+                    "severity": rule.get("severity", "error"),
+                    "paragraph": paragraph_index,
+                    "paragraphText": paragraph_text,
+                    "offendingText": offending_text,
+                    "offendingParts": unknown_color_parts,
+                    "expected": "الأسود أو إحدى درجاته",
+                    "actual": "تعذر تحديد اللون"
+                })
 
     return results
 
@@ -1031,7 +1046,6 @@ def run_page_numbering_checks(document, rules, file_path):
                 footer = getattr(section, footer_type)
                 footer_element = footer._element
 
-                # فحص حقول الترقيم البسيطة
                 for field in footer_element.xpath(".//w:fldSimple"):
 
                     instruction = field.get(qn("w:instr"), "")
@@ -1043,7 +1057,6 @@ def run_page_numbering_checks(document, rules, file_path):
                 if numbering_found:
                     break
 
-                # فحص حقول الترقيم المركبة
                 instruction_texts = footer_element.xpath(
                     ".//w:instrText"
                 )
