@@ -1003,6 +1003,60 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         "pagesNeedingReview": pages_needing_review,
     }
 
+@app.get("/api/diagnostics-runtime")
+def diagnostics_runtime():
+    import platform
+    import docx
+
+    # إصدار LibreOffice
+    libreoffice_path = (
+        shutil.which("libreoffice")
+        or shutil.which("soffice")
+    )
+
+    libreoffice_version = "غير متوفر"
+
+    if libreoffice_path:
+        try:
+            result = subprocess.run(
+                [libreoffice_path, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+            libreoffice_version = (
+                result.stdout.strip()
+                or result.stderr.strip()
+                or "تعذر قراءة الإصدار"
+            )
+        except Exception as exc:
+            libreoffice_version = str(exc)
+
+    # الخطوط العربية المثبتة
+    try:
+        result = subprocess.run(
+            ["fc-list", ":lang=ar", "family"],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+
+        arabic_fonts = sorted(set(
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.strip()
+        ))
+    except Exception as exc:
+        arabic_fonts = [str(exc)]
+
+    return {
+        "python_version": platform.python_version(),
+        "libreoffice_version": libreoffice_version,
+        "pymupdf_version": pymupdf.VersionBind,
+        "python_docx_version": docx.__version__,
+        "arabic_fonts": arabic_fonts
+    }
+
 
 
 
