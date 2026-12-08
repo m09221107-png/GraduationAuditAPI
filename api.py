@@ -796,11 +796,11 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     try:
         page_numbers_0based, total_pages = get_pdf_page_data(file_path, paragraph_texts)
 
-        # ربط الفقرات بالصفحات التي تم العثور عليها فعليًا فقط
-        paragraph_page_map = {
-            idx + 1: page_num
-            for idx, page_num in page_numbers_0based.items()
-        }
+        current_page = 1
+        for idx in range(len(paragraph_texts)):
+            if idx in page_numbers_0based:
+                current_page = page_numbers_0based[idx]
+            paragraph_page_map[idx + 1] = current_page
 
     except Exception as exc:
         print(
