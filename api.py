@@ -564,10 +564,12 @@ def get_actual_page_count(file_path):
             
 
 
+
 def get_pdf_page_data(file_path, paragraph_texts):
     """
-    تحويل DOCX إلى PDF داخليًا، وتحديد الصفحة الفعلية
-    التي تبدأ فيها الفقرة اعتمادًا على عدة مقاطع نصية.
+    تحويل DOCX إلى PDF داخليًا، وتحديد صفحة بداية الفقرة.
+    لا يتم إسناد صفحة إلا عند وجود تطابق نصي واضح وفريد.
+    الفهارس تبدأ من الصفر، وأرقام الصفحات تبدأ من 1.
     """
 
     import re
@@ -583,14 +585,15 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         text = re.sub(r"[\u064B-\u065F\u0670ـ]", "", text)
 
-        # توحيد أشكال الألف والياء.
         text = re.sub(r"[أإآٱ]", "ا", text)
         text = text.replace("ى", "ي")
 
-        # إزالة علامات الاتجاه والمحارف غير المرئية.
-        text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", text)
+        text = re.sub(
+            r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]",
+            "",
+            text
+        )
 
-        # الاحتفاظ بالحروف والأرقام فقط.
         text = re.sub(r"[^\w]", "", text, flags=re.UNICODE)
 
         return text
@@ -602,11 +605,19 @@ def get_pdf_page_data(file_path, paragraph_texts):
         )
 
         if not libreoffice:
-            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
+            raise RuntimeError(
+                "LibreOffice غير متوفر على الخادم."
+            )
 
-        temp_dir = tempfile.mkdtemp(prefix="paragraph_pages_")
+        temp_dir = tempfile.mkdtemp(
+            prefix="paragraph_pages_"
+        )
 
-        profile_dir = os.path.join(temp_dir, "lo_profile")
+        profile_dir = os.path.join(
+            temp_dir,
+            "lo_profile"
+        )
+
         os.makedirs(profile_dir, exist_ok=True)
 
         command = [
@@ -632,7 +643,10 @@ def get_pdf_page_data(file_path, paragraph_texts):
             Path(file_path).stem + ".pdf"
         )
 
-        if process.returncode != 0 or not os.path.isfile(pdf_path):
+        if (
+            process.returncode != 0
+            or not os.path.isfile(pdf_path)
+        ):
             raise RuntimeError(
                 f"فشل تحويل المستند إلى PDF: {process.stderr}"
             )
@@ -649,56 +663,54 @@ def get_pdf_page_data(file_path, paragraph_texts):
         page_numbers = {}
         last_page_index = 0
 
-        for paragraph_index, paragraph_text in enumerate(paragraph_texts):
+        for paragraph_index, paragraph_text in enumerate(
+            paragraph_texts
+        ):
 
             normalized = normalize_text(paragraph_text)
 
             if len(normalized) < 15:
                 continue
 
-            # أخذ مقاطع متعددة من بداية الفقرة.
-            anchors = []
+            # البحث عن بداية الفقرة بأطوال مختلفة.
+            # لا نقبل التطابق إلا إذا ظهر في صفحة واحدة فقط.
+            anchor_lengths = [45, 30, 20, 15]
 
-            if len(normalized) <= 80:
-                anchors.append(normalized)
-            else:
-                anchors.append(normalized[:45])
-                anchors.append(normalized[20:65])
-                anchors.append(normalized[40:85])
+            matched_page = None
 
-            anchors = [
-                anchor for anchor in anchors
-                if len(anchor) >= 15
-            ]
+            for anchor_length in anchor_lengths:
 
-            best_page = None
-            best_score = 0
+                if len(normalized) < anchor_length:
+                    continue
 
-            for page_index in range(
-                last_page_index,
-                len(page_texts)
-            ):
+                anchor = normalized[:anchor_length]
 
-                page_text = page_texts[page_index]
-
-                score = sum(
-                    1 for anchor in anchors
+                candidate_pages = [
+                    page_index
+                    for page_index, page_text in enumerate(page_texts)
                     if anchor in page_text
+                ]
+
+                if len(candidate_pages) == 1:
+                    matched_page = candidate_pages[0]
+                    break
+
+                if len(candidate_pages) > 1:
+                    # النص متكرر في أكثر من صفحة؛
+                    # لا نخمن الصفحة.
+                    break
+
+            if matched_page is not None:
+
+                page_numbers[paragraph_index] = (
+                    matched_page + 1
                 )
 
-                if score > best_score:
-                    best_score = score
-                    best_page = page_index
-
-            if best_page is not None and best_score > 0:
-
-                page_numbers[paragraph_index] = best_page + 1
-
-                last_page_index = best_page
+                last_page_index = matched_page
 
         print(
             f"تم تحديد صفحات {len(page_numbers)} فقرة "
-            f"من أصل {len(paragraph_texts)} باستخدام PDF.",
+            f"من أصل {len(paragraph_texts)}.",
             flush=True
         )
 
@@ -723,6 +735,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
 
         
 def get_section_start_paragraphs(document):
@@ -786,6 +799,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         for paragraph in document.paragraphs
     ]
 
+   
     # ========================================================
     # استخراج عدد الصفحات وخريطة ربط الفقرات بالصفحات
     # ========================================================
@@ -794,13 +808,27 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     paragraph_page_map = {}
 
     try:
-        page_numbers_0based, total_pages = get_pdf_page_data(file_path, paragraph_texts)
+        paragraph_page_numbers, total_pages = get_pdf_page_data(
+            file_path,
+            paragraph_texts
+        )
 
-        current_page = 1
-        for idx in range(len(paragraph_texts)):
-            if idx in page_numbers_0based:
-                current_page = page_numbers_0based[idx]
-            paragraph_page_map[idx + 1] = current_page
+        # لا نضع صفحة افتراضية للفقرات التي لم يتم تحديدها.
+        # نضيف فقط الفقرات التي تم العثور على صفحاتها فعليًا.
+        for idx, page_number in paragraph_page_numbers.items():
+
+            if (
+               isinstance(total_pages, int)
+               and isinstance(page_number, int)
+               and 1 <= page_number <= total_pages
+            ):
+               paragraph_page_map[idx + 1] = page_number
+
+        print(
+            f"تم ربط {len(paragraph_page_map)} فقرة بصفحات PDF "
+            f"من أصل {len(paragraph_texts)} فقرة.",
+            flush=True
+        )
 
     except Exception as exc:
         print(
@@ -808,6 +836,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
             repr(exc),
             flush=True
         )
+
 
     # ========================================================
     # تحميل قواعد التدقيق
