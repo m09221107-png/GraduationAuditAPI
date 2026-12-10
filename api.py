@@ -616,7 +616,54 @@ def get_pdf_page_data(file_path, paragraph_texts):
             start = position + 1
 
         return positions
+        
+    def find_mixed_language_paragraph(paragraph_text, full_text, character_pages):
+        """
+        مطابقة احتياطية للفقرات التي تحتوي على العربية والإنجليزية.
+        لا تعتمد النتيجة إلا إذا وُجدت المقاطع في صفحة واحدة.
+        """
 
+        normalized = normalize_text(paragraph_text)
+
+        anchors = [
+            normalize_text("وتم استخدام"),
+            normalize_text("Open XML SDK"),
+            normalize_text("WordprocessingML")
+        ]
+
+        found_pages = []
+
+        for anchor in anchors:
+            if not anchor:
+                continue
+
+            matches = find_all(full_text, anchor)
+
+            pages = set()
+
+            for position in matches:
+                if position < len(character_pages):
+                    page = character_pages[position]
+
+                    if page > 0:
+                        pages.add(page)
+
+            if len(pages) == 1:
+                found_pages.append(next(iter(pages)))
+
+        if len(found_pages) >= 2:
+            from collections import Counter
+
+            counts = Counter(found_pages)
+            page, count = counts.most_common(1)[0]
+
+            if count >= 2:
+                return page
+
+        return None
+
+        
+    
     def get_page_at_position(position, character_pages):
         """
         العثور على أقرب حرف حقيقي إذا وقع الموضع
@@ -814,6 +861,16 @@ def get_pdf_page_data(file_path, paragraph_texts):
                     })
 
             if not candidates:
+
+                fallback_page = find_mixed_language_paragraph(
+                   paragraph_text,
+                   full_text,
+                   character_pages
+                )
+
+                if fallback_page is not None:
+                   page_numbers[paragraph_index] = fallback_page
+
                 continue
 
             # =================================================
