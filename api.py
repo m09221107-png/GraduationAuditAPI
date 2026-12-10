@@ -617,50 +617,117 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         return positions
         
-    def find_mixed_language_paragraph(paragraph_text, full_text, character_pages):
+    
+    def find_mixed_language_paragraph(
+        paragraph_text,
+        full_text,
+        character_pages
+    ):
         """
-        مطابقة احتياطية للفقرات التي تحتوي على العربية والإنجليزية.
-        لا تعتمد النتيجة إلا إذا وُجدت المقاطع في صفحة واحدة.
+        مطابقة احتياطية عامة تعتمد على مقاطع من الفقرة نفسها،
+        وليس على عبارات ثابتة خاصة بفقرة معينة.
         """
 
         normalized = normalize_text(paragraph_text)
 
-        anchors = [
-            normalize_text("وتم استخدام"),
-            normalize_text("Open XML SDK"),
-            normalize_text("WordprocessingML")
+        if len(normalized) < 30:
+            return None
+
+        positions = [
+            0,
+            int(len(normalized) * 0.35),
+            int(len(normalized) * 0.70)
         ]
 
-        found_pages = []
+        candidates = []
 
-        for anchor in anchors:
-            if not anchor:
-                continue
+        for anchor_index, position in enumerate(positions):
 
-            matches = find_all(full_text, anchor)
+            for anchor_length in [32, 24, 16]:
 
-            pages = set()
+                anchor = normalized[
+                    position:position + anchor_length
+                ]
 
-            for position in matches:
-                if position < len(character_pages):
-                    page = character_pages[position]
+                if len(anchor) < 15:
+                    continue
 
-                    if page > 0:
-                        pages.add(page)
+                matches = find_all(full_text, anchor)
 
-            if len(pages) == 1:
-                found_pages.append(next(iter(pages)))
+                if matches:
+                    for match in matches:
 
-        if len(found_pages) >= 2:
-            from collections import Counter
+                        estimated_start = match - position
 
-            counts = Counter(found_pages)
-            page, count = counts.most_common(1)[0]
+                        if estimated_start >= 0:
+                            candidates.append({
+                                "start": estimated_start,
+                                "anchor": anchor_index
+                            })
 
-            if count >= 2:
-                return page
+                    break
 
-        return None
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda x: x["start"])
+
+        clusters = []
+
+        for candidate in candidates:
+
+            selected = None
+
+            for cluster in clusters:
+                if abs(
+                    candidate["start"] - cluster["center"]
+                ) <= 100:
+                    selected = cluster
+                    break
+
+            if selected is None:
+                clusters.append({
+                    "items": [candidate],
+                    "center": candidate["start"]
+                })
+            else:
+                selected["items"].append(candidate)
+
+                selected["center"] = sum(
+                    item["start"]
+                    for item in selected["items"]
+                ) // len(selected["items"])
+
+        clusters.sort(
+            key=lambda cluster: len(set(
+                item["anchor"]
+                for item in cluster["items"]
+            )),
+            reverse=True
+        )
+
+        best = clusters[0]
+
+        distinct = set(
+            item["anchor"]
+            for item in best["items"]
+        )
+
+        if len(distinct) < 2:
+            return None
+
+        starts = sorted(
+            item["start"]
+            for item in best["items"]
+        )
+
+        estimated_start = starts[len(starts) // 2]
+
+        return get_page_at_position(
+            estimated_start,
+            character_pages
+        )
+
 
         
     
@@ -962,8 +1029,23 @@ def get_pdf_page_data(file_path, paragraph_texts):
                 best_cluster = clusters[0]
 
                 # لا نعتمد مطابقة مبنية على مقطع واحد فقط.
+                
                 if best_cluster["distinct"] < 2:
+
+                    fallback_page = find_mixed_language_paragraph(
+                        paragraph_text,
+                        full_text,
+                        character_pages
+                    )
+
+                    if (
+                        isinstance(fallback_page, int)
+                        and 1 <= fallback_page <= total_pages
+                    ):
+                        page_numbers[paragraph_index] = fallback_page
+
                     continue
+
 
                 starts = sorted(
                     item["start"]
