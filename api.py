@@ -886,6 +886,24 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
                 item["page"] = page_num
 
     # ========================================================
+    print("========== PAGE DEBUG ==========", flush=True)
+
+    print("TOTAL PDF PAGES:", total_pages, flush=True)
+
+    for item in results:
+        if item.get("check") in (
+            "font_size",
+            "line_spacing",
+            "font_color"
+        ):
+            print(
+                 "CHECK:", item.get("check"),
+                 "| PARAGRAPH:", item.get("paragraph"),
+                 "| PAGE:", item.get("page"),
+                 flush=True
+            )
+
+    print("================================", flush=True)
     # حساب نسبة الالتزام بمعايير التنسيق
     # ========================================================
 
