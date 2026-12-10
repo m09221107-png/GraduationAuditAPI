@@ -565,15 +565,22 @@ def get_actual_page_count(file_path):
 
 
 
+
+
 def get_pdf_page_data(file_path, paragraph_texts):
     """
-    تحويل DOCX إلى PDF داخليًا، وتحديد صفحة بداية الفقرة.
-    لا يتم إسناد صفحة إلا عند وجود تطابق نصي واضح وفريد.
-    الفهارس تبدأ من الصفر، وأرقام الصفحات تبدأ من 1.
+    تحويل DOCX إلى PDF وتحديد صفحة بداية كل فقرة.
+    يدعم الفقرات الممتدة بين الصفحات من خلال مطابقة
+    أجزاء من بداية الفقرة ووسطها ونهايتها.
     """
 
     import re
+    import os
+    import shutil
+    import tempfile
+    import subprocess
     import unicodedata
+    from pathlib import Path
 
     temp_dir = None
 
@@ -582,9 +589,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
             return ""
 
         text = unicodedata.normalize("NFKC", text)
-
         text = re.sub(r"[\u064B-\u065F\u0670ـ]", "", text)
-
         text = re.sub(r"[أإآٱ]", "ا", text)
         text = text.replace("ى", "ي")
 
@@ -594,9 +599,22 @@ def get_pdf_page_data(file_path, paragraph_texts):
             text
         )
 
-        text = re.sub(r"[^\w]", "", text, flags=re.UNICODE)
+        return re.sub(r"[^\w]", "", text, flags=re.UNICODE)
 
-        return text
+    def find_all(text, anchor):
+        positions = []
+        start = 0
+
+        while True:
+            position = text.find(anchor, start)
+
+            if position == -1:
+                break
+
+            positions.append(position)
+            start = position + 1
+
+        return positions
 
     try:
         libreoffice = (
@@ -605,24 +623,26 @@ def get_pdf_page_data(file_path, paragraph_texts):
         )
 
         if not libreoffice:
-            raise RuntimeError(
-                "LibreOffice غير متوفر على الخادم."
-            )
+            raise RuntimeError("LibreOffice غير متوفر على الخادم.")
 
         temp_dir = tempfile.mkdtemp(
             prefix="paragraph_pages_"
         )
 
-        profile_dir = os.path.join(
-            temp_dir,
-            "lo_profile"
-        )
-
+        profile_dir = os.path.join(temp_dir, "lo_profile")
         os.makedirs(profile_dir, exist_ok=True)
+
+        pdf_path = os.path.join(
+            temp_dir,
+            Path(file_path).stem + ".pdf"
+        )
 
         command = [
             libreoffice,
             "--headless",
+            "--norestore",
+            "--nodefault",
+            "--nolockcheck",
             f"-env:UserInstallation={Path(profile_dir).as_uri()}",
             "--convert-to",
             "pdf",
@@ -635,33 +655,53 @@ def get_pdf_page_data(file_path, paragraph_texts):
             command,
             capture_output=True,
             text=True,
-            timeout=180
+            timeout=180,
+            check=False
         )
 
-        pdf_path = os.path.join(
-            temp_dir,
-            Path(file_path).stem + ".pdf"
-        )
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"فشل تحويل Word إلى PDF: {process.stderr}"
+            )
 
         if (
-            process.returncode != 0
-            or not os.path.isfile(pdf_path)
+            not os.path.isfile(pdf_path)
+            or os.path.getsize(pdf_path) == 0
         ):
             raise RuntimeError(
-                f"فشل تحويل المستند إلى PDF: {process.stderr}"
+                "لم يتم إنشاء ملف PDF صالح: " + process.stderr
             )
+
+        # ====================================================
+        # استخراج نص الصفحات مع الاحتفاظ برقم صفحة كل حرف
+        # ====================================================
 
         with pymupdf.open(pdf_path) as pdf:
 
             total_pages = len(pdf)
 
-            page_texts = [
-                normalize_text(page.get_text("text"))
-                for page in pdf
-            ]
+            combined_text = []
+            character_pages = []
+
+            for page_index, page in enumerate(pdf):
+
+                page_text = normalize_text(
+                    page.get_text("text")
+                )
+
+                combined_text.append(page_text)
+
+                character_pages.extend(
+                    [page_index + 1] * len(page_text)
+                )
+
+        full_text = "".join(combined_text)
 
         page_numbers = {}
-        
+
+        # ====================================================
+        # البحث عن بداية كل فقرة وأجزائها الأخرى
+        # ====================================================
 
         for paragraph_index, paragraph_text in enumerate(
             paragraph_texts
@@ -672,41 +712,139 @@ def get_pdf_page_data(file_path, paragraph_texts):
             if len(normalized) < 15:
                 continue
 
-            # البحث عن بداية الفقرة بأطوال مختلفة.
-            # لا نقبل التطابق إلا إذا ظهر في صفحة واحدة فقط.
-            anchor_lengths = [100, 80, 60, 45, 30]
+            # أجزاء موزعة على الفقرة:
+            # البداية، الربع، المنتصف، ثلاثة الأرباع.
+            positions = [
+                0,
+                int(len(normalized) * 0.25),
+                int(len(normalized) * 0.50),
+                int(len(normalized) * 0.75)
+            ]
 
-            matched_page = None
+            candidates = []
 
-            for anchor_length in anchor_lengths:
+            for anchor_index, position in enumerate(positions):
 
-                if len(normalized) < anchor_length:
-                    continue
-
-                anchor = normalized[:anchor_length]
-
-                candidate_pages = [
-                    page_index
-                    for page_index, page_text in enumerate(page_texts)
-                    if anchor in page_text
-                ]
-
-                if len(candidate_pages) == 1:
-                    matched_page = candidate_pages[0]
-                    break
-
-                if len(candidate_pages) > 1:
-                    # النص متكرر في أكثر من صفحة؛
-                    # لا نخمن الصفحة.
-                    break
-
-            if matched_page is not None:
-
-                page_numbers[paragraph_index] = (
-                    matched_page + 1
+                anchor_length = min(
+                    40,
+                    len(normalized) - position
                 )
 
-                
+                if anchor_length < 15:
+                    continue
+
+                anchor = normalized[
+                    position:position + anchor_length
+                ]
+
+                matches = find_all(full_text, anchor)
+
+                for match_position in matches:
+
+                    estimated_start = match_position - position
+
+                    if estimated_start < 0:
+                        continue
+
+                    candidates.append({
+                        "start": estimated_start,
+                        "anchor": anchor_index
+                    })
+
+            if not candidates:
+                continue
+
+            # =================================================
+            # إذا تطابقت بداية الفقرة بشكل فريد، نعتمدها مباشرة
+            # =================================================
+
+            first_anchor = normalized[:min(40, len(normalized))]
+            first_matches = find_all(full_text, first_anchor)
+
+            if len(first_matches) == 1:
+
+                start_position = first_matches[0]
+
+            else:
+
+                # =================================================
+                # تجميع التطابقات المتقاربة لتحديد بداية الفقرة
+                # =================================================
+
+                candidates.sort(key=lambda x: x["start"])
+
+                clusters = []
+
+                for candidate in candidates:
+
+                    selected_cluster = None
+
+                    for cluster in clusters:
+
+                        if abs(
+                            candidate["start"] -
+                            cluster["center"]
+                        ) <= 80:
+
+                            selected_cluster = cluster
+                            break
+
+                    if selected_cluster is None:
+
+                        clusters.append({
+                            "items": [candidate],
+                            "center": candidate["start"]
+                        })
+
+                    else:
+
+                        selected_cluster["items"].append(candidate)
+
+                        selected_cluster["center"] = sum(
+                            item["start"]
+                            for item in selected_cluster["items"]
+                        ) // len(selected_cluster["items"])
+
+                # اختيار المجموعة التي تحتوي على أكبر عدد
+                # من أجزاء الفقرة المختلفة.
+                clusters.sort(
+                    key=lambda cluster: (
+                        len(set(
+                            item["anchor"]
+                            for item in cluster["items"]
+                        )),
+                        len(cluster["items"])
+                    ),
+                    reverse=True
+                )
+
+                best_cluster = clusters[0]
+
+                distinct_anchors = set(
+                    item["anchor"]
+                    for item in best_cluster["items"]
+                )
+
+                # لا نعتمد تخميناً مبنياً على جزء واحد فقط
+                # إذا لم يكن تطابق بداية الفقرة فريداً.
+                if len(distinct_anchors) < 2:
+                    continue
+
+                start_position = sorted(
+                    item["start"]
+                    for item in best_cluster["items"]
+                )[len(best_cluster["items"]) // 2]
+
+            # =================================================
+            # تحويل موضع بداية الفقرة إلى رقم الصفحة
+            # =================================================
+
+            if start_position < len(character_pages):
+
+                page_number = character_pages[start_position]
+
+                if 1 <= page_number <= total_pages:
+                    page_numbers[paragraph_index] = page_number
 
         print(
             f"تم تحديد صفحات {len(page_numbers)} فقرة "
@@ -721,10 +859,19 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         return page_numbers, total_pages
 
+    except subprocess.TimeoutExpired:
+
+        print(
+            "انتهت مهلة تحويل Word إلى PDF.",
+            flush=True
+        )
+
+        return {}, None
+
     except Exception as exc:
 
         print(
-            "تعذر تحديد صفحات الفقرات باستخدام PDF:",
+            "تعذر تحديد صفحات الفقرات:",
             repr(exc),
             flush=True
         )
@@ -735,6 +882,8 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 
 
         
@@ -871,7 +1020,9 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
         item.pop("page", None)
         p_num = item.get("paragraph")
 
-        if isinstance(p_num, int):
+        if not isinstance(p_num, int):
+            continue
+            
 
             # الهوامش تستخدم فهرسة تبدأ من صفر.
             # بقية المعايير تستخدم ترقيمًا يبدأ من 1.
@@ -880,9 +1031,15 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
             else:
                 paragraph_number = p_num
 
-            page_num = paragraph_page_map.get(paragraph_number)
+            if not 1 <= paragraph_number <= paragraph_count:
+                continue
+            page_num = paragraph_page_map.get(paragraph_number) 
+            if (
+                isinstance(page_num, int)
+                and isinstance(total_pages, int)
+                and 1 <= page_num <= total_pages
+            ):
 
-            if page_num is not None:
                 item["page"] = page_num
 
     # ========================================================
