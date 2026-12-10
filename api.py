@@ -661,7 +661,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
             ]
 
         page_numbers = {}
-        last_page_index = 0
+        
 
         for paragraph_index, paragraph_text in enumerate(
             paragraph_texts
@@ -674,7 +674,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
             # البحث عن بداية الفقرة بأطوال مختلفة.
             # لا نقبل التطابق إلا إذا ظهر في صفحة واحدة فقط.
-            anchor_lengths = [45, 30, 20, 15]
+            anchor_lengths = [100, 80, 60, 45, 30]
 
             matched_page = None
 
@@ -706,7 +706,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
                     matched_page + 1
                 )
 
-                last_page_index = matched_page
+                
 
         print(
             f"تم تحديد صفحات {len(page_numbers)} فقرة "
@@ -868,9 +868,10 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
 
     for item in results:
+        item.pop("page", None)
         p_num = item.get("paragraph")
 
-        if isinstance(p_num, int) and paragraph_page_map:
+        if isinstance(p_num, int):
 
             # الهوامش تستخدم فهرسة تبدأ من صفر.
             # بقية المعايير تستخدم ترقيمًا يبدأ من 1.
