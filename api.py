@@ -567,11 +567,11 @@ def get_actual_page_count(file_path):
 
 
 
+
 def get_pdf_page_data(file_path, paragraph_texts):
     """
     تحويل DOCX إلى PDF وتحديد صفحة بداية كل فقرة.
-    يدعم الفقرات الممتدة بين الصفحات من خلال مطابقة
-    أجزاء من بداية الفقرة ووسطها ونهايتها.
+    تحسين مطابقة الفقرات باستخدام مقاطع متعددة وفواصل بين الصفحات.
     """
 
     import re
@@ -583,6 +583,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
     from pathlib import Path
 
     temp_dir = None
+    PAGE_SEPARATOR = "\uFFFF"
 
     def normalize_text(text):
         if not text:
@@ -615,6 +616,36 @@ def get_pdf_page_data(file_path, paragraph_texts):
             start = position + 1
 
         return positions
+
+    def get_page_at_position(position, character_pages):
+        """
+        العثور على أقرب حرف حقيقي إذا وقع الموضع
+        التقديري عند الفاصل بين صفحتين.
+        """
+
+        if not character_pages:
+            return None
+
+        position = max(0, min(position, len(character_pages) - 1))
+
+        if character_pages[position] > 0:
+            return character_pages[position]
+
+        for distance in range(1, 51):
+
+            right = position + distance
+            left = position - distance
+
+            if (
+                right < len(character_pages)
+                and character_pages[right] > 0
+            ):
+                return character_pages[right]
+
+            if left >= 0 and character_pages[left] > 0:
+                return character_pages[left]
+
+        return None
 
     try:
         libreoffice = (
@@ -685,6 +716,8 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
             for page_index, page in enumerate(pdf):
 
+                page_number = page_index + 1
+
                 page_text = normalize_text(
                     page.get_text("text")
                 )
@@ -692,15 +725,21 @@ def get_pdf_page_data(file_path, paragraph_texts):
                 combined_text.append(page_text)
 
                 character_pages.extend(
-                    [page_index + 1] * len(page_text)
+                    [page_number] * len(page_text)
                 )
+
+                # فاصل يمنع مطابقة نص يمتد بشكل وهمي
+                # من نهاية صفحة إلى بداية الصفحة التالية.
+                if page_index < total_pages - 1:
+                    combined_text.append(PAGE_SEPARATOR)
+                    character_pages.append(0)
 
         full_text = "".join(combined_text)
 
         page_numbers = {}
 
         # ====================================================
-        # البحث عن بداية كل فقرة وأجزائها الأخرى
+        # تحديد مواقع الفقرات
         # ====================================================
 
         for paragraph_index, paragraph_text in enumerate(
@@ -712,32 +751,55 @@ def get_pdf_page_data(file_path, paragraph_texts):
             if len(normalized) < 15:
                 continue
 
-            # أجزاء موزعة على الفقرة:
-            # البداية، الربع، المنتصف، ثلاثة الأرباع.
+            # خمسة مقاطع موزعة على الفقرة.
             positions = [
                 0,
-                int(len(normalized) * 0.25),
-                int(len(normalized) * 0.50),
-                int(len(normalized) * 0.75)
+                int(len(normalized) * 0.20),
+                int(len(normalized) * 0.40),
+                int(len(normalized) * 0.60),
+                int(len(normalized) * 0.80)
             ]
 
             candidates = []
 
+            # =================================================
+            # البحث عن مقاطع الفقرة بأطوال متعددة
+            # =================================================
+
             for anchor_index, position in enumerate(positions):
 
-                anchor_length = min(
-                    40,
-                    len(normalized) - position
-                )
+                remaining = len(normalized) - position
 
-                if anchor_length < 15:
+                anchor = None
+                matches = []
+
+                # نبدأ بالمقطع الأطول، ونقلل طوله عند الحاجة.
+                for anchor_length in [36, 28, 20, 16]:
+
+                    actual_length = min(
+                        anchor_length,
+                        remaining
+                    )
+
+                    if actual_length < 15:
+                        continue
+
+                    test_anchor = normalized[
+                        position:position + actual_length
+                    ]
+
+                    test_matches = find_all(
+                        full_text,
+                        test_anchor
+                    )
+
+                    if test_matches:
+                        anchor = test_anchor
+                        matches = test_matches
+                        break
+
+                if not anchor or not matches:
                     continue
-
-                anchor = normalized[
-                    position:position + anchor_length
-                ]
-
-                matches = find_all(full_text, anchor)
 
                 for match_position in matches:
 
@@ -755,11 +817,15 @@ def get_pdf_page_data(file_path, paragraph_texts):
                 continue
 
             # =================================================
-            # إذا تطابقت بداية الفقرة بشكل فريد، نعتمدها مباشرة
+            # إذا كانت بداية الفقرة فريدة نعتمدها
             # =================================================
 
-            first_anchor = normalized[:min(40, len(normalized))]
-            first_matches = find_all(full_text, first_anchor)
+            first_anchor = normalized[:min(36, len(normalized))]
+
+            first_matches = find_all(
+                full_text,
+                first_anchor
+            )
 
             if len(first_matches) == 1:
 
@@ -768,10 +834,12 @@ def get_pdf_page_data(file_path, paragraph_texts):
             else:
 
                 # =================================================
-                # تجميع التطابقات المتقاربة لتحديد بداية الفقرة
+                # تجميع المرشحات المتقاربة
                 # =================================================
 
-                candidates.sort(key=lambda x: x["start"])
+                candidates.sort(
+                    key=lambda item: item["start"]
+                )
 
                 clusters = []
 
@@ -782,9 +850,8 @@ def get_pdf_page_data(file_path, paragraph_texts):
                     for cluster in clusters:
 
                         if abs(
-                            candidate["start"] -
-                            cluster["center"]
-                        ) <= 80:
+                            candidate["start"] - cluster["center"]
+                        ) <= 100:
 
                             selected_cluster = cluster
                             break
@@ -805,46 +872,63 @@ def get_pdf_page_data(file_path, paragraph_texts):
                             for item in selected_cluster["items"]
                         ) // len(selected_cluster["items"])
 
-                # اختيار المجموعة التي تحتوي على أكبر عدد
-                # من أجزاء الفقرة المختلفة.
+                # =================================================
+                # اختيار أفضل مجموعة بناءً على تنوع المقاطع
+                # =================================================
+
+                for cluster in clusters:
+
+                    starts = [
+                        item["start"]
+                        for item in cluster["items"]
+                    ]
+
+                    cluster["distinct"] = len(set(
+                        item["anchor"]
+                        for item in cluster["items"]
+                    ))
+
+                    cluster["spread"] = (
+                        max(starts) - min(starts)
+                        if starts else float("inf")
+                    )
+
                 clusters.sort(
                     key=lambda cluster: (
-                        len(set(
-                            item["anchor"]
-                            for item in cluster["items"]
-                        )),
-                        len(cluster["items"])
+                        cluster["distinct"],
+                        len(cluster["items"]),
+                        -cluster["spread"]
                     ),
                     reverse=True
                 )
 
                 best_cluster = clusters[0]
 
-                distinct_anchors = set(
-                    item["anchor"]
+                # لا نعتمد مطابقة مبنية على مقطع واحد فقط.
+                if best_cluster["distinct"] < 2:
+                    continue
+
+                starts = sorted(
+                    item["start"]
                     for item in best_cluster["items"]
                 )
 
-                # لا نعتمد تخميناً مبنياً على جزء واحد فقط
-                # إذا لم يكن تطابق بداية الفقرة فريداً.
-                if len(distinct_anchors) < 2:
-                    continue
-
-                start_position = sorted(
-                    item["start"]
-                    for item in best_cluster["items"]
-                )[len(best_cluster["items"]) // 2]
+                start_position = starts[len(starts) // 2]
 
             # =================================================
-            # تحويل موضع بداية الفقرة إلى رقم الصفحة
+            # تحويل موضع الفقرة إلى رقم الصفحة
             # =================================================
 
-            if start_position < len(character_pages):
+            page_number = get_page_at_position(
+                start_position,
+                character_pages
+            )
 
-                page_number = character_pages[start_position]
-
-                if 1 <= page_number <= total_pages:
-                    page_numbers[paragraph_index] = page_number
+            if (
+                isinstance(page_number, int)
+                and 1 <= page_number <= total_pages
+            ):
+                page_numbers[paragraph_index] = page_number
 
         print(
             f"تم تحديد صفحات {len(page_numbers)} فقرة "
@@ -856,6 +940,15 @@ def get_pdf_page_data(file_path, paragraph_texts):
             f"إجمالي صفحات PDF: {total_pages}",
             flush=True
         )
+
+        # عرض نتائج الفقرات التي نريد اختبارها.
+        for paragraph_index in [14, 222, 283]:
+            print(
+                f"PAGE MATCH DEBUG | "
+                f"PARAGRAPH: {paragraph_index + 1} | "
+                f"PAGE: {page_numbers.get(paragraph_index)}",
+                flush=True
+            )
 
         return page_numbers, total_pages
 
@@ -882,6 +975,7 @@ def get_pdf_page_data(file_path, paragraph_texts):
 
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
 
 
 
