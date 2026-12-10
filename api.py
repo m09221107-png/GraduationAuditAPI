@@ -1018,6 +1018,7 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     for item in results:
         item.pop("page", None)
+        
         p_num = item.get("paragraph")
 
         if not isinstance(p_num, int):
@@ -1026,21 +1027,21 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
             # الهوامش تستخدم فهرسة تبدأ من صفر.
             # بقية المعايير تستخدم ترقيمًا يبدأ من 1.
-            if item.get("check") == "margins":
-                paragraph_number = p_num + 1
-            else:
-                paragraph_number = p_num
+        if item.get("check") == "margins":
+            paragraph_number = p_num + 1
+        else: 
+            paragraph_number = p_num
 
-            if not 1 <= paragraph_number <= paragraph_count:
-                continue
-            page_num = paragraph_page_map.get(paragraph_number) 
-            if (
-                isinstance(page_num, int)
-                and isinstance(total_pages, int)
-                and 1 <= page_num <= total_pages
-            ):
+        if not 1 <= paragraph_number <= paragraph_count:
+            continue
+        page_num = paragraph_page_map.get(paragraph_number) 
+        if (
+            isinstance(page_num, int)
+            and isinstance(total_pages, int)
+            and 1 <= page_num <= total_pages
+        ):
 
-                item["page"] = page_num
+            item["page"] = page_num
 
     # ========================================================
     print("========== PAGE DEBUG ==========", flush=True)
