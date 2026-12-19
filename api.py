@@ -284,6 +284,108 @@ def calculate_compliance_percentage(rules, results):
         "not_matched_rules": not_matched_rules,
         "uncheckable_rules": uncheckable_list,
     }
+    
+def save_audit_results_in_chunks(audit_ref, audit_data, results):
+    """
+    حفظ جميع نتائج التدقيق في أجزاء منفصلة داخل Firestore،
+    لتجنب تجاوز حد حجم المستند الواحد.
+    لا يتم حذف أو اختصار أي نتيجة.
+    """
+
+    MAX_CHUNK_SIZE = 700 * 1024  # 700 KB بهامش أمان
+
+    chunks = []
+    current_chunk = []
+
+    for result in results:
+        candidate = current_chunk + [result]
+
+        candidate_size = len(
+            json.dumps(
+                candidate,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str
+            ).encode("utf-8")
+        )
+
+        if candidate_size > MAX_CHUNK_SIZE:
+
+            if not current_chunk:
+                raise RuntimeError(
+                    "إحدى نتائج التدقيق أكبر من الحجم المسموح لحفظها."
+                )
+
+            chunks.append(current_chunk)
+            current_chunk = [result]
+
+            single_result_size = len(
+                json.dumps(
+                    current_chunk,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str
+                ).encode("utf-8")
+            )
+
+            if single_result_size > MAX_CHUNK_SIZE:
+                raise RuntimeError(
+                    "إحدى نتائج التدقيق أكبر من الحجم المسموح لحفظها."
+                )
+
+        else:
+            current_chunk = candidate
+
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    chunk_refs = []
+
+    try:
+        # حفظ أجزاء النتائج أولًا.
+        for index, chunk in enumerate(chunks):
+
+            chunk_ref = (
+                audit_ref
+                .collection("resultChunks")
+                .document(f"{index:06d}")
+            )
+
+            chunk_refs.append(chunk_ref)
+
+            chunk_ref.set({
+                "auditId": audit_ref.id,
+                "chunkIndex": index,
+                "resultCount": len(chunk),
+                "results": chunk,
+            })
+
+        # حفظ بيانات التقرير بعد نجاح حفظ جميع الأجزاء.
+        audit_data["resultsStorage"] = "chunks"
+        audit_data["resultsChunkCount"] = len(chunks)
+
+        audit_ref.set(audit_data)
+
+        print(
+            f"تم حفظ {len(results)} نتيجة تدقيق "
+            f"في {len(chunks)} جزء بنجاح.",
+            flush=True
+        )
+
+    except Exception:
+        # تنظيف الأجزاء التي حُفظت إذا فشلت العملية.
+        for chunk_ref in chunk_refs:
+            try:
+                chunk_ref.delete()
+            except Exception as cleanup_error:
+                print(
+                    "تعذر تنظيف جزء نتائج:",
+                    repr(cleanup_error),
+                    flush=True
+                )
+
+        raise
+
 
 
 
@@ -1350,31 +1452,36 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # حفظ تقرير التدقيق في Firestore
     # ========================================================
 
-    audit_ref = db.collection("audits").document()
 
-    created_at = datetime.now(timezone.utc)
+audit_ref = db.collection("audits").document()
 
-    audit_data = {
-        "auditId": audit_ref.id,
-        "uid": uid,
-        "filename": filename,
-        "documentType": "final_report",
-        "paragraphCount": paragraph_count,
+created_at = datetime.now(timezone.utc)
 
-        "results": results,
-        "compliance": compliance,
-        "issueCount": len(results),
+audit_data = {
+    "auditId": audit_ref.id,
+    "uid": uid,
+    "filename": filename,
+    "documentType": "final_report",
+    "paragraphCount": paragraph_count,
 
-        "contentAnalysis": content_analysis,
-        "contentAnalysisError": content_analysis_error,
+    "compliance": compliance,
+    "issueCount": len(results),
 
-        "pagesNeedingReview": pages_needing_review,
+    "contentAnalysis": content_analysis,
+    "contentAnalysisError": content_analysis_error,
 
-        "status": "completed",
-        "createdAt": created_at,
-    }
+    "pagesNeedingReview": pages_needing_review,
 
-    audit_ref.set(audit_data)
+    "status": "completed",
+    "createdAt": created_at,
+}
+
+save_audit_results_in_chunks(
+    audit_ref,
+    audit_data,
+    results
+)
+
 
     # ========================================================
     # إنشاء إشعار داخل الموقع
