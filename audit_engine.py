@@ -166,7 +166,10 @@ def run_font_size_checks(document, active_rules):
 
 
 def check_font_name(document, expected_font):
-    """فحص نوع الخط مع تجميع أجزاء الكلمات المتصلة داخل الفقرة."""
+    """فحص نوع الخط مع مراعاة الخطوط المباشرة والموروثة من قالب Word."""
+
+    import re
+    from lxml import etree
 
     if not isinstance(expected_font, str) or not expected_font.strip():
         return [{
@@ -185,47 +188,67 @@ def check_font_name(document, expected_font):
     else:
         target_language = "all"
 
-    
+    # قراءة أسماء خطوط القالب (Theme) مرة واحدة؛ فقد يخزن Word
+    # مرجعًا مثل minorHAnsi بدلًا من اسم الخط نفسه داخل الكلمة.
+    theme_fonts = {}
+    try:
+        for part in document.part.package.parts:
+            part_name = str(getattr(part, "partname", ""))
+            if "/theme/" not in part_name or not part_name.endswith(".xml"):
+                continue
+            root = etree.fromstring(part.blob)
+            ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+            for level in ("majorFont", "minorFont"):
+                node = root.find(f".//a:fontScheme/a:{level}/a:latin", namespaces=ns)
+                if node is not None:
+                    suffix = "major" if level == "majorFont" else "minor"
+                    typeface = node.get("typeface")
+                    if typeface:
+                        theme_fonts[f"{suffix}Ascii"] = typeface
+                        theme_fonts[f"{suffix}HAnsi"] = typeface
+                node = root.find(f".//a:fontScheme/a:{level}/a:cs", namespaces=ns)
+                if node is not None:
+                    suffix = "major" if level == "majorFont" else "minor"
+                    typeface = node.get("typeface")
+                    if typeface:
+                        theme_fonts[f"{suffix}Bidi"] = typeface
+    except Exception:
+        # لا نوقف التدقيق كله إذا تعذر تحليل ملف القالب.
+        theme_fonts = {}
+
     def get_run_font_name(run, language):
         r_pr = run._element.rPr
+        r_fonts = r_pr.rFonts if r_pr is not None else None
 
-        font_names = []
-
-        if r_pr is not None and r_pr.rFonts is not None:
-            r_fonts = r_pr.rFonts
-
+        if r_fonts is not None:
             if language == "arabic":
-                font_names = [
-                    r_fonts.get(qn("w:cs")),
-                    r_fonts.get(qn("w:eastAsia")),
-                    r_fonts.get(qn("w:ascii")),
-                    r_fonts.get(qn("w:hAnsi"))
-                ]
+                direct_keys = ("cs", "eastAsia", "ascii", "hAnsi")
+                theme_keys = ("cstheme", "eastAsiaTheme", "asciiTheme", "hAnsiTheme")
             else:
-                font_names = [
-                    r_fonts.get(qn("w:ascii")),
-                    r_fonts.get(qn("w:hAnsi"))
-                ]
+                direct_keys = ("ascii", "hAnsi", "cs", "eastAsia")
+                theme_keys = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")
 
-        # إزالة القيم الفارغة
-        font_names = [
-            name.strip()
-            for name in font_names
-            if name and name.strip()
-        ]
+            for key in direct_keys:
+                value = r_fonts.get(qn(f"w:{key}"))
+                if value:
+                    return value
 
-        # البحث عن أي قيمة صريحة تختلف عن الخط المطلوب
-        for font_name in font_names:
-            if font_name.casefold() != expected_normalized:
-                return font_name
+            for key in theme_keys:
+                value = r_fonts.get(qn(f"w:{key}"))
+                if value:
+                    resolved = theme_fonts.get(value)
+                    if resolved:
+                        return resolved
 
-        # إذا لم نجد اختلافًا، نستخدم أول قيمة متاحة
-        if font_names:
-            return font_names[0]
+        # python-docx قد يعيد اسمًا موروثًا من النمط إن كان متاحًا.
+        try:
+            inherited_name = run.font.name
+            if inherited_name:
+                return inherited_name
+        except Exception:
+            pass
 
-        # الرجوع إلى خاصية الخط في python-docx
-        return run.font.name
-
+        return None
 
     results = []
 
@@ -233,18 +256,16 @@ def check_font_name(document, expected_font):
         document.paragraphs, start=1
     ):
         paragraph_text = paragraph.text.strip()
-
         if not paragraph_text:
             continue
 
         character_data = []
-
         for run in paragraph.runs:
             run_text = run.text
-
             if not run_text:
                 continue
 
+            actual_font_by_language = {}
             for char in run_text:
                 if "\u0621" <= char <= "\u06FF":
                     language = "arabic"
@@ -254,46 +275,33 @@ def check_font_name(document, expected_font):
                     language = None
 
                 if language is None:
-                    character_data.append({
-                        "char": char,
-                        "language": None,
-                        "font": None
-                    })
+                    character_data.append({"char": char, "language": None, "font": None})
                     continue
 
-                actual_font = get_run_font_name(run, language)
-
+                if language not in actual_font_by_language:
+                    actual_font_by_language[language] = get_run_font_name(run, language)
                 character_data.append({
                     "char": char,
                     "language": language,
-                    "font": actual_font
+                    "font": actual_font_by_language[language]
                 })
 
         groups = []
         current_group = None
-
         for item in character_data:
             language = item["language"]
             actual_font = item["font"]
 
             if language is None or not actual_font:
-                if (
-                    current_group is not None
-                    and item["char"].isspace()
-                ):
+                if current_group is not None and item["char"].isspace():
                     current_group["text"] += item["char"]
                     continue
-
                 if current_group is not None:
                     groups.append(current_group)
                     current_group = None
-
                 continue
 
-            if (
-                target_language != "all"
-                and language != target_language
-            ):
+            if target_language != "all" and language != target_language:
                 if current_group is not None:
                     groups.append(current_group)
                     current_group = None
@@ -307,17 +315,14 @@ def check_font_name(document, expected_font):
 
             same_group = (
                 current_group is not None
-                and current_group["font"].casefold()
-                    == actual_font.casefold()
+                and current_group["font"].casefold() == actual_font.casefold()
                 and current_group["language"] == language
             )
-
             if same_group:
                 current_group["text"] += item["char"]
             else:
                 if current_group is not None:
                     groups.append(current_group)
-
                 current_group = {
                     "text": item["char"],
                     "font": actual_font,
@@ -329,10 +334,8 @@ def check_font_name(document, expected_font):
 
         for group in groups:
             offending_text = group["text"].strip()
-
             if not offending_text:
                 continue
-
             results.append({
                 "check": "font_name",
                 "status": "warning",
