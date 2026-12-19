@@ -1453,34 +1453,38 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
     # ========================================================
 
 
-audit_ref = db.collection("audits").document()
+    # ========================================================
 
-created_at = datetime.now(timezone.utc)
+    audit_ref = db.collection("audits").document()
 
-audit_data = {
-    "auditId": audit_ref.id,
-    "uid": uid,
-    "filename": filename,
-    "documentType": "final_report",
-    "paragraphCount": paragraph_count,
+    created_at = datetime.now(timezone.utc)
 
-    "compliance": compliance,
-    "issueCount": len(results),
+    audit_data = {
+        "auditId": audit_ref.id,
+        "uid": uid,
+        "filename": filename,
+        "documentType": "final_report",
+        "paragraphCount": paragraph_count,
 
-    "contentAnalysis": content_analysis,
-    "contentAnalysisError": content_analysis_error,
+        "compliance": compliance,
+        "issueCount": len(results),
 
-    "pagesNeedingReview": pages_needing_review,
+        "contentAnalysis": content_analysis,
+        "contentAnalysisError": content_analysis_error,
 
-    "status": "completed",
-    "createdAt": created_at,
-}
+        "pagesNeedingReview": pages_needing_review,
 
-save_audit_results_in_chunks(
-    audit_ref,
-    audit_data,
-    results
-)
+        "status": "completed",
+        "createdAt": created_at,
+    }
+
+    save_audit_results_in_chunks(
+        audit_ref,
+        audit_data,
+        results
+    )
+
+    # يجب أن يبدأ كود إنشاء الإشعار هنا بنفس مستوى السطر السابق
 
 
     # ========================================================
