@@ -587,8 +587,9 @@ def _get_margin_cm(section, side):
         return None
 
 
+
 def run_page_margin_checks(document, rules):
-    """فحص هوامش صفحات مستند Word وفق القواعد النشطة."""
+    """فحص هوامش صفحات مستند Word مع إرفاق أول فقرة من كل قسم."""
 
     import re
     from docx.oxml.ns import qn
@@ -619,6 +620,7 @@ def run_page_margin_checks(document, rules):
     if not margin_rules:
         return results
 
+    # تحديد بداية كل قسم اعتمادًا على فواصل الأقسام في Word.
     section_start_paragraphs = [0]
     paragraph_index = 0
 
@@ -639,6 +641,7 @@ def run_page_margin_checks(document, rules):
 
             paragraph_index += 1
 
+    # تحديد لغة المستند.
     text = "\n".join(
         paragraph.text for paragraph in document.paragraphs
     )
@@ -731,17 +734,34 @@ def run_page_margin_checks(document, rules):
 
             if differences:
 
+                # رقم أول فقرة في القسم، مع الإبقاء على الترقيم الحالي.
                 start_paragraph = (
                     section_start_paragraphs[section_index]
                     if section_index < len(section_start_paragraphs)
                     else None
                 )
 
-                if (
-                    start_paragraph is not None
-                    and start_paragraph >= len(document.paragraphs)
-                ):
-                    start_paragraph = None
+                # تحديد أول فقرة غير فارغة داخل القسم.
+                paragraph_text = ""
+
+                if start_paragraph is not None:
+
+                    if section_index + 1 < len(section_start_paragraphs):
+                        end_paragraph = section_start_paragraphs[
+                            section_index + 1
+                        ]
+                    else:
+                        end_paragraph = len(document.paragraphs)
+
+                    for index in range(
+                        start_paragraph,
+                        min(end_paragraph, len(document.paragraphs))
+                    ):
+                        candidate = document.paragraphs[index].text.strip()
+
+                        if candidate:
+                            paragraph_text = candidate
+                            break
 
                 results.append({
                     "ruleId": rule_id,
@@ -753,10 +773,12 @@ def run_page_margin_checks(document, rules):
                         + "؛ ".join(differences)
                     ),
                     "severity": rule.get("severity", "error"),
-                    "paragraph": start_paragraph
+                    "paragraph": start_paragraph,
+                    "paragraphText": paragraph_text
                 })
 
     return results
+
 
 
 def run_paper_size_checks(document, rules):
