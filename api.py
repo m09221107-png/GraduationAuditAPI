@@ -81,7 +81,7 @@ app.add_middleware(
         "https://m09221107-png.github.io",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 GMAIL_ADDRESS = "graduationaudit@gmail.com"
@@ -1689,7 +1689,74 @@ def update_student_status(
             if request.active
             else "تم تعطيل حساب الطالب بنجاح."
         ),
-    }    
+    }
+  
+@app.delete("/api/admin/students/{student_uid}")
+def delete_student(
+    student_uid: str,
+    authorization: str | None = Header(default=None),
+):
+    admin_uid, _admin_profile = verify_admin(authorization)
+
+    # منع المسؤول من حذف حسابه الشخصي.
+    if student_uid == admin_uid:
+        raise HTTPException(
+            status_code=400,
+            detail="لا يمكن حذف حساب المسؤول الحالي."
+        )
+
+    student_ref = db.collection("users").document(student_uid)
+    student_snapshot = student_ref.get()
+
+    if not student_snapshot.exists:
+        raise HTTPException(
+            status_code=404,
+            detail="حساب الطالب غير موجود."
+        )
+
+    student = student_snapshot.to_dict() or {}
+
+    if student.get("role") != "student":
+        raise HTTPException(
+            status_code=403,
+            detail="يمكن حذف حسابات الطلاب فقط."
+        )
+
+    try:
+        # حذف حساب الطالب من Firebase Authentication.
+        firebase_auth.delete_user(student_uid)
+
+        # حذف ملف الطالب من مجموعة users في Firestore.
+        student_ref.delete()
+
+        return {
+            "success": True,
+            "uid": student_uid,
+            "message": "تم حذف حساب الطالب بنجاح."
+        }
+
+    except firebase_auth.UserNotFoundError:
+        # الحساب غير موجود في Authentication؛ نحذف ملفه اليتيم.
+        student_ref.delete()
+
+        return {
+            "success": True,
+            "uid": student_uid,
+            "message": "تم حذف سجل الطالب غير المرتبط بحساب دخول."
+        }
+
+    except Exception as exc:
+        print(
+            "خطأ حذف حساب الطالب:",
+            repr(exc),
+            flush=True
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="تعذر حذف حساب الطالب. يرجى المحاولة مرة أخرى."
+        )
+  
 
 @app.post("/api/audits")
 def create_audit(
