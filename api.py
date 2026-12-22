@@ -1495,7 +1495,6 @@ def perform_audit(file_path: str, filename: str, uid: str, profile: dict):
 
     notification_ref.set({
         "uid": uid,
-        "userId": uid,
         "title": "اكتمل تدقيق ملفك",
         "message": (
             f"اكتمل تدقيق الملف {filename}، "
