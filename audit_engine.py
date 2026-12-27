@@ -900,7 +900,7 @@ def run_page_margin_checks(document, rules):
 
 
 def run_paper_size_checks(document, rules):
-    """التحقق من أن حجم الورق A4 وفق القواعد النشطة."""
+    """التحقق من حجم الورق وفق الأبعاد المحفوظة في Firebase."""
 
     results = []
 
@@ -909,32 +909,53 @@ def run_paper_size_checks(document, rules):
         if rule.get("checkType") == "paper_size"
     ]
 
-    if not paper_rules:
-        return results
-
     for rule in paper_rules:
         rule_id = rule.get("ruleId") or rule.get("id")
+        expected_value = rule.get("expectedValue")
 
-        expected_value = str(
-            rule.get("expectedValue", "")
-        ).strip().upper()
-
-        if expected_value != "A4":
+        if not isinstance(expected_value, dict):
             results.append({
                 "ruleId": rule_id,
                 "check": "paper_size",
                 "status": "error",
                 "ruleName": rule.get("name", "حجم الورق"),
-                "message": (
-                    f"حجم الورق المطلوب '{expected_value}' "
-                    "غير مدعوم في فحص حجم الورق الحالي."
-                ),
+                "message": "قيمة حجم الورق في Firebase غير صالحة.",
                 "severity": rule.get("severity", "error"),
                 "paragraph": None
             })
             continue
 
-        expected_dimensions = sorted([21.0, 29.7])
+        try:
+            paper_name = str(expected_value["name"]).strip()
+            width = float(expected_value["width"])
+            height = float(expected_value["height"])
+            unit = str(expected_value.get("unit", "mm")).lower()
+
+            if unit == "mm":
+                width /= 10
+                height /= 10
+            elif unit == "m":
+                width *= 100
+                height *= 100
+            elif unit != "cm":
+                raise ValueError("وحدة قياس غير مدعومة.")
+
+            if width <= 0 or height <= 0:
+                raise ValueError("الأبعاد يجب أن تكون أكبر من صفر.")
+
+        except (KeyError, TypeError, ValueError):
+            results.append({
+                "ruleId": rule_id,
+                "check": "paper_size",
+                "status": "error",
+                "ruleName": rule.get("name", "حجم الورق"),
+                "message": "تعذر قراءة اسم أو أبعاد حجم الورق من Firebase.",
+                "severity": rule.get("severity", "error"),
+                "paragraph": None
+            })
+            continue
+
+        expected_dimensions = sorted([width, height])
 
         for section_number, section in enumerate(
             document.sections, start=1
@@ -947,7 +968,7 @@ def run_paper_size_checks(document, rules):
                 actual_height
             ])
 
-            is_a4 = all(
+            is_match = all(
                 abs(actual - expected) <= 0.1
                 for actual, expected in zip(
                     actual_dimensions,
@@ -955,7 +976,7 @@ def run_paper_size_checks(document, rules):
                 )
             )
 
-            if not is_a4:
+            if not is_match:
                 results.append({
                     "ruleId": rule_id,
                     "check": "paper_size",
@@ -964,10 +985,9 @@ def run_paper_size_checks(document, rules):
                     "message": (
                         f"القسم {section_number}: "
                         f"حجم الورق الحالي "
-                        f"{actual_width:.2f} × "
-                        f"{actual_height:.2f} سم، "
-                        "والمطلوب A4 "
-                        "(21.00 × 29.70 سم)."
+                        f"{actual_width:.2f} × {actual_height:.2f} سم، "
+                        f"والمطلوب {paper_name} "
+                        f"({width:.2f} × {height:.2f} سم)."
                     ),
                     "severity": rule.get("severity", "error"),
                     "paragraph": None
@@ -977,7 +997,7 @@ def run_paper_size_checks(document, rules):
 
 
 def run_font_color_checks(document, rules):
-    """فحص لون النص مع تحديد النصوص التي تستخدم ألوانًا مخالفة."""
+    """فحص لون النص باستخدام اللون المطلوب من Firebase."""
 
     from docx.oxml.ns import qn
 
@@ -990,6 +1010,23 @@ def run_font_color_checks(document, rules):
 
     if not color_rules:
         return results
+
+    def normalize_color(value):
+        """توحيد صيغة اللون إلى ستة أحرف hexadecimal."""
+
+        if not isinstance(value, str):
+            return None
+
+        color = value.strip().replace("#", "").upper()
+
+        if len(color) != 6:
+            return None
+
+        try:
+            int(color, 16)
+            return color
+        except ValueError:
+            return None
 
     def get_run_color(run):
         """استخراج لون النص من التنسيق المباشر أو النمط."""
@@ -1006,8 +1043,10 @@ def run_font_color_checks(document, rules):
                     if color_value.lower() == "auto":
                         return "000000"
 
-                    if len(color_value) == 6:
-                        return color_value.upper()
+                    normalized = normalize_color(color_value)
+
+                    if normalized:
+                        return normalized
 
                 if color_element.get(qn("w:themeColor")):
                     return None
@@ -1016,7 +1055,7 @@ def run_font_color_checks(document, rules):
             color = run.font.color
 
             if color.rgb is not None:
-                return str(color.rgb).upper()
+                return normalize_color(str(color.rgb))
 
             if color.type is not None:
                 return None
@@ -1031,7 +1070,7 @@ def run_font_color_checks(document, rules):
                 color = style.font.color
 
                 if color.rgb is not None:
-                    return str(color.rgb).upper()
+                    return normalize_color(str(color.rgb))
 
                 if color.type is not None:
                     return None
@@ -1042,25 +1081,6 @@ def run_font_color_checks(document, rules):
                 break
 
         return "000000"
-
-    def is_black_shade(color):
-        """قبول الأسود ودرجات الرمادي الداكن القريبة منه."""
-
-        if not color or len(color) != 6:
-            return False
-
-        try:
-            red = int(color[0:2], 16)
-            green = int(color[2:4], 16)
-            blue = int(color[4:6], 16)
-
-            return (
-                max(red, green, blue) <= 85
-                and max(red, green, blue) - min(red, green, blue) <= 12
-            )
-
-        except ValueError:
-            return False
 
     def is_hyperlink(run):
         element = run._element
@@ -1077,6 +1097,18 @@ def run_font_color_checks(document, rules):
     for rule in color_rules:
 
         rule_id = rule.get("ruleId") or rule.get("id")
+        expected_value = normalize_color(rule.get("expectedValue"))
+
+        if expected_value is None:
+            results.append({
+                "ruleId": rule_id,
+                "check": "font_color",
+                "status": "error",
+                "ruleName": rule.get("name", "لون الخط"),
+                "message": "قيمة لون الخط في Firebase غير صالحة.",
+                "severity": rule.get("severity", "error")
+            })
+            continue
 
         for paragraph_index, paragraph in enumerate(
             document.paragraphs, start=1
@@ -1086,9 +1118,7 @@ def run_font_color_checks(document, rules):
             if not paragraph_text:
                 continue
 
-            # تجميع النصوص حسب اللون المخالف.
             wrong_colors = {}
-
             unknown_color_parts = []
 
             for run in paragraph.runs:
@@ -1106,13 +1136,12 @@ def run_font_color_checks(document, rules):
                 if actual_color is None:
                     unknown_color_parts.append(run_text)
 
-                elif not is_black_shade(actual_color):
+                elif actual_color != expected_value:
                     if actual_color not in wrong_colors:
                         wrong_colors[actual_color] = []
 
                     wrong_colors[actual_color].append(run_text)
 
-            # إنشاء ملاحظة مستقلة لكل لون مخالف.
             for actual_color, offending_parts in wrong_colors.items():
 
                 offending_text = "".join(offending_parts).strip()
@@ -1127,19 +1156,18 @@ def run_font_color_checks(document, rules):
                     "ruleName": rule.get("name", "لون الخط"),
                     "message": (
                         f"لون النص في الفقرة {paragraph_index} "
-                        f"هو #{actual_color}، والمطلوب الأسود "
-                        "أو إحدى درجاته."
+                        f"هو #{actual_color}، "
+                        f"والمطلوب #{expected_value}."
                     ),
                     "severity": rule.get("severity", "error"),
                     "paragraph": paragraph_index,
                     "paragraphText": paragraph_text,
                     "offendingText": offending_text,
                     "offendingParts": offending_parts,
-                    "expected": "الأسود أو إحدى درجاته",
+                    "expected": f"#{expected_value}",
                     "actual": f"#{actual_color}"
                 })
 
-            # الاحتفاظ بحالة تعذر تحديد اللون دون اختلاق لون.
             if unknown_color_parts:
 
                 offending_text = "".join(
@@ -1160,7 +1188,7 @@ def run_font_color_checks(document, rules):
                     "paragraphText": paragraph_text,
                     "offendingText": offending_text,
                     "offendingParts": unknown_color_parts,
-                    "expected": "الأسود أو إحدى درجاته",
+                    "expected": f"#{expected_value}",
                     "actual": "تعذر تحديد اللون"
                 })
 
@@ -1168,7 +1196,7 @@ def run_font_color_checks(document, rules):
 
 
 def run_page_numbering_checks(document, rules, file_path):
-    """التحقق من وجود حقول ترقيم الصفحات دون الاعتماد على Microsoft Word."""
+    """التحقق من وجود ترقيم الصفحات وفق وصف المعيار في Firebase."""
 
     import re
     from docx.oxml.ns import qn
@@ -1183,17 +1211,9 @@ def run_page_numbering_checks(document, rules, file_path):
     if not numbering_rules:
         return results
 
-    numbering_found = False
-
-    note = (
-        "لم يتم العثور على ترقيم للصفحات. يرجى إضافة أرقام الصفحات "
-        "والالتزام بدليل الكلية: الصفحات بعد الملخص بالترقيم الروماني "
-        "الكبير (I, II, III, IV...)، ويبدأ الترقيم العادي من صفحة "
-        "الباب الأول أو الفصل الأول (1, 2, 3...)، أما الملاحق فتُرقّم "
-        "مثل A1, A2, A3...، ويكون رقم الصفحة أسفل الصفحة وفي المنتصف."
-    )
-
     try:
+        numbering_found = False
+
         for section in document.sections:
 
             footer_types = (
@@ -1211,7 +1231,11 @@ def run_page_numbering_checks(document, rules, file_path):
 
                     instruction = field.get(qn("w:instr"), "")
 
-                    if re.search(r"\bPAGE\b", instruction, re.IGNORECASE):
+                    if re.search(
+                        r"\bPAGE\b",
+                        instruction,
+                        re.IGNORECASE
+                    ):
                         numbering_found = True
                         break
 
@@ -1227,7 +1251,11 @@ def run_page_numbering_checks(document, rules, file_path):
                     for node in instruction_texts
                 )
 
-                if re.search(r"\bPAGE\b", instruction, re.IGNORECASE):
+                if re.search(
+                    r"\bPAGE\b",
+                    instruction,
+                    re.IGNORECASE
+                ):
                     numbering_found = True
                     break
 
@@ -1240,6 +1268,23 @@ def run_page_numbering_checks(document, rules, file_path):
         for rule in numbering_rules:
 
             rule_id = rule.get("ruleId") or rule.get("id")
+            expected_value = rule.get("expectedValue")
+
+            if not isinstance(expected_value, str):
+                expected_value = ""
+
+            expected_value = expected_value.strip()
+
+            if not expected_value:
+                results.append({
+                    "ruleId": rule_id,
+                    "check": "page_numbering",
+                    "status": "error",
+                    "ruleName": rule.get("name", "ترقيم الصفحات"),
+                    "severity": rule.get("severity", "error"),
+                    "message": "لم تُحدد متطلبات ترقيم الصفحات في Firebase."
+                })
+                continue
 
             results.append({
                 "ruleId": rule_id,
@@ -1249,7 +1294,11 @@ def run_page_numbering_checks(document, rules, file_path):
                 "category": rule.get("category"),
                 "sourcePage": rule.get("sourcePage"),
                 "severity": rule.get("severity", "warning"),
-                "message": note
+                "expected": expected_value,
+                "message": (
+                    "لم يتم العثور على ترقيم للصفحات. "
+                    f"المطلوب وفق معيار Firebase: {expected_value}"
+                )
             })
 
         return results
