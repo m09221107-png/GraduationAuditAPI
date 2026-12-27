@@ -228,36 +228,97 @@ def check_font_name(document, expected_font, target_language=None):
         theme_fonts = {}
 
     def get_run_font_name(run, language):
-        r_pr = run._element.rPr
-        r_fonts = r_pr.rFonts if r_pr is not None else None
+        """قراءة الخط المباشر أو الموروث من أنماط Word."""
 
-        if r_fonts is not None:
-            if language == "arabic":
-                direct_keys = ("cs", "eastAsia", "ascii", "hAnsi")
-                theme_keys = ("cstheme", "eastAsiaTheme", "asciiTheme", "hAnsiTheme")
-            else:
-                direct_keys = ("ascii", "hAnsi", "cs", "eastAsia")
-                theme_keys = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")
+        if language == "arabic":
+            direct_keys = ("cs", "ascii", "hAnsi", "eastAsia")
+            theme_keys = (
+                "cstheme",
+                "asciiTheme",
+                "hAnsiTheme",
+                "eastAsiaTheme"
+            )
+        else:
+            direct_keys = ("ascii", "hAnsi", "cs", "eastAsia")
+            theme_keys = (
+                "asciiTheme",
+                "hAnsiTheme",
+                "cstheme",
+                "eastAsiaTheme"
+            )
 
-            for key in direct_keys:
-                value = r_fonts.get(qn(f"w:{key}"))
-                if value:
-                    return value
+        def read_font(r_fonts):
+            if r_fonts is None:
+                return None
 
-            for key in theme_keys:
-                value = r_fonts.get(qn(f"w:{key}"))
-                if value:
-                    resolved = theme_fonts.get(value)
-                    if resolved:
-                        return resolved
+            for direct_key, theme_key in zip(
+                direct_keys, theme_keys
+            ):
+                theme_value = r_fonts.get(
+                    qn(f"w:{theme_key}")
+                )
 
-        # python-docx قد يعيد اسمًا موروثًا من النمط إن كان متاحًا.
-        try:
-            inherited_name = run.font.name
-            if inherited_name:
-                return inherited_name
-        except Exception:
-            pass
+                if theme_value:
+                    resolved_font = theme_fonts.get(theme_value)
+
+                    if resolved_font:
+                        return resolved_font
+
+                direct_font = r_fonts.get(
+                    qn(f"w:{direct_key}")
+                )
+
+                if direct_font:
+                    return direct_font
+
+            return None
+
+        # 1. الخط المحدد مباشرة داخل النص.
+        run_properties = run._element.rPr
+
+        if run_properties is not None:
+            font_name = read_font(run_properties.rFonts)
+
+            if font_name:
+                return font_name
+
+        # 2. البحث داخل نمط النص ونمط الفقرة.
+        styles = [run.style, run._parent.style]
+        visited_styles = set()
+
+        for style in styles:
+            while style is not None:
+                if style.style_id in visited_styles:
+                    break
+
+                visited_styles.add(style.style_id)
+
+                style_properties = style._element.rPr
+
+                if style_properties is not None:
+                    font_name = read_font(
+                        style_properties.rFonts
+                    )
+
+                    if font_name:
+                        return font_name
+
+                style = style.base_style
+
+        # 3. الخط الافتراضي للمستند.
+        styles_element = document.styles.element
+
+        default_fonts = styles_element.find(
+            f"{qn('w:docDefaults')}/"
+            f"{qn('w:rPrDefault')}/"
+            f"{qn('w:rPr')}/"
+            f"{qn('w:rFonts')}"
+        )
+
+        font_name = read_font(default_fonts)
+
+        if font_name:
+            return font_name
 
         return None
 
