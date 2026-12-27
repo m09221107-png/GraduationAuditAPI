@@ -215,12 +215,25 @@ def check_font_name(document, expected_font, target_language=None):
                     namespaces=ns
                 )
 
-                if node is not None:
-                    suffix = "major" if level == "majorFont" else "minor"
-                    typeface = node.get("typeface")
+                suffix = "major" if level == "majorFont" else "minor"
 
-                    if typeface:
-                        theme_fonts[f"{suffix}Ascii"] = typeface
+                typeface = (
+                    node.get("typeface")
+                    if node is not None
+                    else None
+                )
+
+                if not typeface:
+                    arab_node = root.find(
+                        f".//a:fontScheme/a:{level}/a:font[@script='Arab']",
+                        namespaces=ns
+                    )
+
+                    if arab_node is not None:
+                        typeface = arab_node.get("typeface")
+
+                if typeface:
+                    theme_fonts[f"{suffix}Bidi"] = typeface
                         theme_fonts[f"{suffix}HAnsi"] = typeface
 
                 node = root.find(
