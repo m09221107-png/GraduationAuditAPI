@@ -165,7 +165,7 @@ def run_font_size_checks(document, active_rules):
     return results
 
 
-def check_font_name(document, expected_font):
+def check_font_name(document, expected_font, target_language=None):
     """فحص نوع الخط مع مراعاة الخطوط المباشرة والموروثة من قالب Word."""
 
     import re
@@ -181,12 +181,23 @@ def check_font_name(document, expected_font):
     expected_original = expected_font.strip()
     expected_normalized = expected_original.casefold()
 
-    if expected_normalized == "simplified arabic":
-        target_language = "arabic"
-    elif expected_normalized == "times new roman":
-        target_language = "latin"
+    # لغة الفحص مستقلة عن اسم الخط المطلوب وتُحدد من معيار Firebase.
+    # لا نخمن اللغة إذا كان الحقل غائبًا أو غير صالح.
+    if not isinstance(target_language, str):
+        target_language = ""
     else:
-        target_language = "all"
+        target_language = target_language.strip().casefold()
+
+    if target_language not in ("arabic", "latin", "all"):
+        return [{
+            "check": "font_name",
+            "status": "error",
+            "message": (
+                "لغة التدقيق غير محددة أو غير صالحة. "
+                "يرجى ضبط targetLanguage في معيار التدقيق "
+                "على arabic أو latin أو all."
+            )
+        }]
 
     # قراءة أسماء خطوط القالب (Theme) مرة واحدة؛ فقد يخزن Word
     # مرجعًا مثل minorHAnsi بدلًا من اسم الخط نفسه داخل الكلمة.
@@ -376,7 +387,13 @@ def run_font_name_checks(document, active_rules):
             })
             continue
 
-        rule_results = check_font_name(document, expected_value)
+        # نقرأ لغة الفحص والخط المطلوب من نفس المعيار النشط.
+        target_language = rule.get("targetLanguage")
+        rule_results = check_font_name(
+            document,
+            expected_value,
+            target_language
+        )
 
         for result in rule_results:
             result["ruleName"] = rule.get("name", "نوع الخط")
