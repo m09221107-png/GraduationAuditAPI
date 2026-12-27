@@ -72,7 +72,7 @@ def check_font_size(document, expected_size):
         for title in chapter_titles
     )
 
-    , paragraph in enumerate(
+    for paragraph_index, paragraph in enumerate(
         document.paragraphs, start=1
     ):
         paragraph_text = paragraph.text.strip()
@@ -210,7 +210,7 @@ def check_font_name(document, expected_font, target_language=None):
             root = etree.fromstring(part.blob)
             ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
             for level in ("majorFont", "minorFont"):
-                                node = root.find(
+                node = root.find(
                     f".//a:fontScheme/a:{level}/a:latin",
                     namespaces=ns
                 )
@@ -293,12 +293,12 @@ def check_font_name(document, expected_font, target_language=None):
             for direct_key, theme_key in zip(
                 direct_keys, theme_keys
             ):
-               theme_value = r_fonts.get(qn(f"w:{theme_key}"))
+                theme_value = r_fonts.get(qn(f"w:{theme_key}"))
 
-               if not theme_value:
-                   theme_value = r_fonts.get(
-                       qn(f"w:{theme_key.lower()}")
-                   )
+                if not theme_value:
+                    theme_value = r_fonts.get(
+                        qn(f"w:{theme_key.lower()}")
+                    )
 
                 if theme_value:
                     resolved_font = theme_fonts.get(theme_value)
