@@ -331,6 +331,13 @@ def check_font_name(document, expected_font, target_language=None):
         if not paragraph_text:
             continue
 
+        # طباعة خصائص الخط للتشخيص مؤقتًا
+        if paragraph_index == 147:
+            for run in paragraph.runs:
+                if "Word" in run.text:
+                    print("النص:", repr(run.text))
+                    print(run._element.xml)
+
         character_data = []
         for run in paragraph.runs:
             run_text = run.text
