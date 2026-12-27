@@ -210,19 +210,34 @@ def check_font_name(document, expected_font, target_language=None):
             root = etree.fromstring(part.blob)
             ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
             for level in ("majorFont", "minorFont"):
-                node = root.find(
+                suffix = "major" if level == "majorFont" else "minor"
+
+                # قراءة الخط اللاتيني
+                latin_node = root.find(
                     f".//a:fontScheme/a:{level}/a:latin",
                     namespaces=ns
                 )
 
-                suffix = "major" if level == "majorFont" else "minor"
+                if latin_node is not None:
+                    typeface = latin_node.get("typeface")
+
+                    if typeface:
+                        theme_fonts[f"{suffix}Ascii"] = typeface
+                        theme_fonts[f"{suffix}HAnsi"] = typeface
+
+                # قراءة الخط العربي من cs أولاً
+                cs_node = root.find(
+                    f".//a:fontScheme/a:{level}/a:cs",
+                    namespaces=ns
+                )
 
                 typeface = (
-                    node.get("typeface")
-                    if node is not None
+                    cs_node.get("typeface")
+                    if cs_node is not None
                     else None
                 )
 
+                # إذا لم يوجد، نقرأ الخط المخصص للغة العربية
                 if not typeface:
                     arab_node = root.find(
                         f".//a:fontScheme/a:{level}/a:font[@script='Arab']",
@@ -234,45 +249,15 @@ def check_font_name(document, expected_font, target_language=None):
 
                 if typeface:
                     theme_fonts[f"{suffix}Bidi"] = typeface
-                        theme_fonts[f"{suffix}HAnsi"] = typeface
-
-                node = root.find(
-                    f".//a:fontScheme/a:{level}/a:cs",
-                    namespaces=ns
-                )
-
-                if node is not None:
-                    suffix = "major" if level == "majorFont" else "minor"
-                    typeface = node.get("typeface")
-
-                    if typeface:
-                        theme_fonts[f"{suffix}Bidi"] = typeface
 
                 print(
                     "THEME:",
                     level,
                     "Latin:",
-                    theme_fonts.get(
-                        "majorAscii" if level == "majorFont"
-                        else "minorAscii"
-                    ),
+                    theme_fonts.get(f"{suffix}Ascii"),
                     "Bidi:",
-                    theme_fonts.get(
-                        "majorBidi" if level == "majorFont"
-                        else "minorBidi"
-                    )
+                    theme_fonts.get(f"{suffix}Bidi")
                 )
-
-                arab_node = root.find(
-                    f".//a:fontScheme/a:{level}/a:font[@script='Arab']",
-                    namespaces=ns
-                )
-
-                if arab_node is not None:
-                    print(
-                        "ARAB FONT:",
-                        arab_node.get("typeface")
-                    )
                         
                         
     except Exception:
