@@ -1,6 +1,7 @@
 """خدمة التدقيق المحلية للموقع الثابت - دون Flask."""
 import os
 import json
+import secrets
 import tempfile
 import shutil
 import subprocess
@@ -1608,6 +1609,78 @@ def diagnostics_runtime():
 @app.get("/api/health")
 def health():
     return {"success": True, "service": "graduation-audit-api"}
+
+@app.post("/api/admin/setup-paper-sizes")
+def setup_paper_sizes(
+    setup_secret: str | None = Header(default=None, alias="X-Setup-Secret")
+):
+    expected_secret = os.environ.get("PAPER_SETUP_SECRET", "")
+
+    if not expected_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="إعداد كلمة السر غير متوفر."
+        )
+
+    if not setup_secret or not secrets.compare_digest(
+        setup_secret, expected_secret
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="غير مصرح بتنفيذ العملية."
+        )
+
+    paper_sizes = [
+        {"name": "A4", "width": 210, "height": 297},
+        {"name": "A3", "width": 297, "height": 420},
+        {"name": "A5", "width": 148, "height": 210},
+        {"name": "Letter", "width": 215.9, "height": 279.4},
+        {"name": "Legal", "width": 215.9, "height": 355.6},
+        {"name": "Tabloid", "width": 279.4, "height": 431.8},
+        {"name": "Statement", "width": 139.7, "height": 215.9},
+        {"name": "Executive", "width": 184.2, "height": 266.7},
+        {"name": "B4 (JIS)", "width": 257, "height": 364},
+        {"name": "B5 (JIS)", "width": 182, "height": 257},
+    ]
+
+    query = (
+        db.collection("rules")
+        .where("checkType", "==", "paper_size")
+        .where("documentType", "==", "final_report")
+        .limit(2)
+    )
+
+    documents = list(query.stream())
+
+    if len(documents) == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="لم يتم العثور على معيار paper_size."
+        )
+
+    if len(documents) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail="يوجد أكثر من مستند مطابق؛ لم يتم تعديل أي مستند."
+        )
+
+    documents[0].reference.update({
+        "options": paper_sizes,
+        "expectedValue": {
+            "name": "A4",
+            "width": 210,
+            "height": 297,
+            "unit": "mm"
+        }
+    })
+
+    return {
+        "success": True,
+        "message": "تم تحديث أحجام الورق بنجاح.",
+        "count": len(paper_sizes),
+        "documentId": documents[0].id
+    }
+    
 @app.get("/api/admin/students")
 def get_admin_students(
     authorization: str | None = Header(default=None),
