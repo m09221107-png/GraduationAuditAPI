@@ -72,7 +72,7 @@ def check_font_size(document, expected_size):
         for title in chapter_titles
     )
 
-    for paragraph_index, paragraph in enumerate(
+    , paragraph in enumerate(
         document.paragraphs, start=1
     ):
         paragraph_text = paragraph.text.strip()
@@ -210,19 +210,58 @@ def check_font_name(document, expected_font, target_language=None):
             root = etree.fromstring(part.blob)
             ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
             for level in ("majorFont", "minorFont"):
-                node = root.find(f".//a:fontScheme/a:{level}/a:latin", namespaces=ns)
+                                node = root.find(
+                    f".//a:fontScheme/a:{level}/a:latin",
+                    namespaces=ns
+                )
+
                 if node is not None:
                     suffix = "major" if level == "majorFont" else "minor"
                     typeface = node.get("typeface")
+
                     if typeface:
                         theme_fonts[f"{suffix}Ascii"] = typeface
                         theme_fonts[f"{suffix}HAnsi"] = typeface
-                node = root.find(f".//a:fontScheme/a:{level}/a:cs", namespaces=ns)
+
+                node = root.find(
+                    f".//a:fontScheme/a:{level}/a:cs",
+                    namespaces=ns
+                )
+
                 if node is not None:
                     suffix = "major" if level == "majorFont" else "minor"
                     typeface = node.get("typeface")
+
                     if typeface:
                         theme_fonts[f"{suffix}Bidi"] = typeface
+
+                print(
+                    "THEME:",
+                    level,
+                    "Latin:",
+                    theme_fonts.get(
+                        "majorAscii" if level == "majorFont"
+                        else "minorAscii"
+                    ),
+                    "Bidi:",
+                    theme_fonts.get(
+                        "majorBidi" if level == "majorFont"
+                        else "minorBidi"
+                    )
+                )
+
+                arab_node = root.find(
+                    f".//a:fontScheme/a:{level}/a:font[@script='Arab']",
+                    namespaces=ns
+                )
+
+                if arab_node is not None:
+                    print(
+                        "ARAB FONT:",
+                        arab_node.get("typeface")
+                    )
+                        
+                        
     except Exception:
         # لا نوقف التدقيق كله إذا تعذر تحليل ملف القالب.
         theme_fonts = {}
@@ -254,9 +293,12 @@ def check_font_name(document, expected_font, target_language=None):
             for direct_key, theme_key in zip(
                 direct_keys, theme_keys
             ):
-                theme_value = r_fonts.get(
-                    qn(f"w:{theme_key}")
-                )
+               theme_value = r_fonts.get(qn(f"w:{theme_key}"))
+
+               if not theme_value:
+                   theme_value = r_fonts.get(
+                       qn(f"w:{theme_key.lower()}")
+                   )
 
                 if theme_value:
                     resolved_font = theme_fonts.get(theme_value)
@@ -330,13 +372,6 @@ def check_font_name(document, expected_font, target_language=None):
         paragraph_text = paragraph.text.strip()
         if not paragraph_text:
             continue
-
-        # طباعة خصائص الخط للتشخيص مؤقتًا
-        if paragraph_index == 147:
-            for run in paragraph.runs:
-                if "Word" in run.text:
-                    print("النص:", repr(run.text))
-                    print(run._element.xml)
 
         character_data = []
         for run in paragraph.runs:
